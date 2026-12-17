@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  github-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 0
+          fi
+          VERSION="${TAG#v}"
+          node -e '
+            const fs = require("fs");
+            const v = process.argv[1];
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const start = lines.findIndex((l) => l.startsWith("## " + v + " ") || l === "## " + v);
+            if (start >= 0) {
+              let end = lines.findIndex((l, i) => i > start && l.startsWith("## "));
+              if (end < 0) end = lines.length;
+              process.stdout.write(lines.slice(start + 1, end).join("\n").trim() + "\n");
+            }
+          ' "$VERSION" > release-notes.md
+          if [ -s release-notes.md ]; then
+            gh release create "$TAG" --title "gsab-js $VERSION" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "gsab-js $VERSION" --generate-notes
+          fi

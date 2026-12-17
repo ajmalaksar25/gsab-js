@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 — 2026-12-18
+
+Zero-dependency Edge/browser auth, full TypeScript inference, access-control parity, multi-tab management, and Standard Schema support.
+
+### Added
+- **Zero-dependency Web-standard auth (`gsab-js/auth`)** — `refreshTokenAuth()`, Web Crypto RS256 `serviceAccountAuth()`, and browser `gisAuth()` with expiry caching, single-flight refresh, popup error handling, and 401 invalidate-and-retry on idempotent requests. `@google-cloud/local-auth` and `google-auth-library` moved to `optionalDependencies` (`0` runtime `dependencies`).
+- **Full TypeScript schema inference** — `defineSchema()`, `InferRow`, `InferInsert`, `InferRowFields`, `InferInsertFields`, generic `SheetManager`/`SheetCache`/`Filters`, and `.sheet<TRow>()` escape hatch.
+- **Access control parity** — `AccessPolicy` and `PolicyError` matching the Python JSON profile format (with Node `load()`/`save()`).
+- **Multi-tab & query ergonomics** — `addTab()`, `ensureTab()`, `renameSheet()`, `deleteSheet()`, `bulkUpsert()`, `column()`, `get()`, `findOne()`, `count()`, `read({ sort, limit, offset, fields })`, and fluent `select()` `QueryBuilder`.
+- **Standard Schema v1** — zero-dependency support for Zod, Valibot, and ArkType schemas (with post-transform storage re-validation).
+- **React** — `useSheet(..., { enabled })` and polling `useQuery()`.
+- **CI** — GitHub Actions matrix across Node 18, 20, and 22 plus build-artifact verification (`"use client"`, zero `node:` imports in core/auth bundles).
+
+### Changed & Fixed
+- **Sheets efficiency & correctness** — proper A1 tab quoting, narrow `_sheetGid()` metadata fields (refreshed on `delete()`), contiguous bottom-up `deleteDimension` coalescing, 500-row write chunking, `&gid=` in `csvUrl`, `bulkUpsert()` updates before appends, and single `upsert()` scoped to the first matching row.
+- **Safety & validation** — fail-fast `ValidationError` on `encrypted: true`, strict `parseSheetId()`, `NotFoundError` on missing tabs, stopped retrying non-idempotent `POST` requests, gviz HTML redirect and `Date(...)` handling, null-safe filter operators, per-row and transformed-key uniqueness checks, `SheetCache`/`useSheet` race/SSR/visibility fixes, and atomic `0600` Node token persistence.
+
 ## 0.2.0 — 2026-07-05
 
 Deploy setup is now one command and one variable.
