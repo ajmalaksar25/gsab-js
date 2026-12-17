@@ -14,6 +14,7 @@ export class QuotaExceededError extends GSABError {}
 export class ValidationError extends GSABError {}
 export class DuplicateKeyError extends GSABError {}
 export class APIError extends GSABError {}
+export class PolicyError extends GSABError {}
 
 /** Statuses worth retrying: rate limiting and transient server errors. */
 export const RETRYABLE_STATUSES: Set<number> = new Set([429, 500, 502, 503, 504]);

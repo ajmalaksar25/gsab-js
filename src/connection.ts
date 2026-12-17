@@ -1,8 +1,11 @@
 import { ValidationError } from "./errors";
 import { SheetManager } from "./manager";
 import type { Row } from "./manager";
+import { normalizeAccessPolicy } from "./policy";
+import type { AccessPolicy, AccessPolicyOptions } from "./policy";
 import { normalizeSchema } from "./schema";
 import type { InferInsert, InferRow, Schema, SchemaDef } from "./schema";
+import type { InferStandardInput, InferStandardOutput, StandardSchemaV1 } from "./standard-schema";
 
 /** Supplies a Google OAuth access token, or null for an unauthenticated public read.
  *  Browser (GIS) and Node (loopback) auth both implement this single interface. */
@@ -32,11 +35,30 @@ export interface ConnectOptions {
   spreadsheetId?: string;
   url?: string;
   auth?: Credentials | "public";
+  /** Guardrails inherited by every sheet manager made from this connection. */
+  policy?: AccessPolicy | AccessPolicyOptions;
 }
+
+export interface SheetOptions<V extends StandardSchemaV1<any, any> = StandardSchemaV1<any, any>> {
+  /** Override the connection policy for this one manager. */
+  policy?: AccessPolicy | AccessPolicyOptions;
+  /** Standard Schema v1 validator for writes and typed/parsed reads. */
+  validator?: V;
+  /** Alias for `validator`. */
+  validate?: V;
+}
+
+type ValidatedRow<V> = InferStandardOutput<V> extends Row ? InferStandardOutput<V> : Row;
+type ValidatedInsert<S, V> = unknown extends InferStandardInput<V>
+  ? InferInsert<S>
+  : InferStandardInput<V> extends Row
+    ? InferInsert<S> & InferStandardInput<V>
+    : InferInsert<S>;
 
 export class SheetConnection {
   spreadsheetId: string;
   auth: Credentials;
+  policy?: AccessPolicy;
 
   constructor(opts: string | ConnectOptions) {
     if (typeof opts === "string") {
@@ -49,6 +71,7 @@ export class SheetConnection {
     // binds it. Read/query/etc. throw until then (see SheetManager).
     this.spreadsheetId = raw ? parseSheetId(raw) : "";
     this.auth = !opts.auth || opts.auth === "public" ? PUBLIC : opts.auth;
+    this.policy = normalizeAccessPolicy(opts.policy);
   }
 
   getToken(): Promise<string | null> {
@@ -57,11 +80,20 @@ export class SheetConnection {
 
   /** Bind a tab (optionally typed by a schema) and return a SheetManager. A schema
    *  created with defineSchema() carries its row type through reads and writes. */
-  sheet<S extends Schema<any, any>>(schema: S): SheetManager<InferRow<S>, InferInsert<S>>;
+  sheet<S extends Schema<any, any>, V extends StandardSchemaV1<any, any>>(
+    schema: S,
+    opts: SheetOptions<V> & { validator: V },
+  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>>;
+  sheet<S extends Schema<any, any>, V extends StandardSchemaV1<any, any>>(
+    schema: S,
+    opts: SheetOptions<V> & { validate: V },
+  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>>;
+  sheet<S extends Schema<any, any>>(schema: S, opts?: SheetOptions): SheetManager<InferRow<S>, InferInsert<S>>;
   sheet<TRow extends Row = Row, TInsert extends Row = TRow>(
     schema?: Schema<any, any> | SchemaDef,
+    opts?: SheetOptions,
   ): SheetManager<TRow, TInsert>;
-  sheet(schema?: Schema | SchemaDef): SheetManager<any, any> {
-    return new SheetManager(this, schema ? normalizeSchema(schema) : undefined);
+  sheet(schema?: Schema | SchemaDef, opts: SheetOptions = {}): SheetManager<any, any> {
+    return new SheetManager(this, schema ? normalizeSchema(schema) : undefined, opts);
   }
 }

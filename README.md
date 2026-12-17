@@ -76,6 +76,37 @@ Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet(
 returns `Record<string, unknown>` rows. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
 
+## Standard Schema validation (Zod / Valibot / ArkType)
+
+gsab-js implements the [Standard Schema v1](https://standardschema.dev) structural interface
+with **no validation dependency**. Use a Zod, Valibot, ArkType, or compatible schema to
+validate writes and parse/transform read rows; TypeScript reads are typed from the validator's
+output:
+
+```ts
+import { z } from "zod"; // your dependency — not bundled by gsab-js
+
+const userValidator = z.object({
+  id: z.number(),
+  name: z.string().min(1),
+  plan: z.string().default("free"),
+  age: z.number().nullish(),
+  active: z.boolean().nullish(),
+  meta: z.unknown().nullish(),
+});
+
+const db = connect(SHEET_URL).sheet(users, { validator: userValidator });
+// `{ validate: userValidator }` is an alias, and withValidator(db, userValidator) attaches one later.
+
+await db.insert({ id: 1, name: "Ada" }); // built-in schema validation, then Standard Schema validation
+const rows = await db.read();            // parsed/typed as the validator's output
+```
+
+Validation issues become `ValidationError` with their paths included. Inserts validate the
+record after gsab defaults are applied; updates validate the merged row and write the
+validator's transformed values. Sync and async `~standard.validate()` implementations are
+both supported.
+
 ## Reactive cache
 
 `createCache(db)` keeps one in-memory snapshot of a sheet, polls + diffs, and dispatches
@@ -165,6 +196,7 @@ const id = await db.createSheet("My App DB");    // creates the spreadsheet, ret
 await db.insert({ id: 1, name: "Ada", plan: "pro" });
 await db.bulkInsert([{ id: 2, name: "Linus" }]);
 await db.upsert({ id: 1, plan: "team" });        // insert-or-update on the primary key
+await db.bulkUpsert([{ id: 2, name: "Linus" }, { id: 3, name: "Grace" }]);
 await db.update({ id: 2 }, { plan: "team" });
 await db.delete({ id: 2 });
 const url = await db.share("reader");            // public link (reader | commenter | writer)
@@ -248,6 +280,134 @@ button.onclick = async () => {
 You can also pass an initialized token client as `{ client }`. Browser OAuth needs the
 correct authorized JavaScript origins in Google Cloud Console.
 
+## Ergonomic reads, lookup helpers, and safe queries
+
+`read()` remains backwards-compatible and now supports pagination, sorting, and projection:
+
+```js
+const page = await db.read(
+  { active: true },
+  {
+    limit: 20,                    // limit: 0 returns [] without a network call
+    offset: 40,
+    sort: ["plan", "-age"],       // "-" means descending; nulls sort last
+    fields: ["id", "name"],       // or fields: "id"
+  },
+);
+
+const byId = await db.get(1);
+const byEmail = await db.get("ada@example.com", { key: "email" });
+const firstPro = await db.findOne({ plan: "pro" });
+const total = await db.count({ active: true });
+const col = db.column("email");   // "G" for the seventh schema field (AA, AB, … after Z)
+```
+
+For server-side filtering/sorting, `select()` builds injection-safe gviz SQL. Field names are
+translated to column letters and values are emitted as escaped typed literals — never string-
+interpolated raw:
+
+```js
+const rows = await db
+  .select("id", "name")
+  .where("age", ">=", 30)
+  .where("name", "contains", "ada")
+  .where("id", "in", [1, 2, 3])   // expanded to safe ORed equality; gviz has no IN operator
+  .orderBy("age", true)
+  .limit(10)
+  .offset(0)
+  .run();
+
+console.log(db.select("id").where("plan", "=", "pro").toSql());
+// SELECT A WHERE C = 'pro' with the example schema (fields translate to column letters)
+```
+
+Operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts_with`, `ends_with`, `in`,
+`is_null`, and `is_not_null`. Strings, finite numbers, booleans, `null`, dates, and datetimes
+are supported; unsupported or non-finite values throw `ValidationError` instead of reaching
+the query string.
+
+## Bulk upsert and spreadsheet lifecycle
+
+`bulkUpsert()` reads the tab once, then performs chunked appends and chunked targeted
+per-cell `values:batchUpdate` writes. The last record for a key wins inside the batch,
+unique constraints are checked before any write (including conflicts inside the batch), and
+the result is a row count summary:
+
+```js
+const result = await db.bulkUpsert([
+  { id: 1, plan: "team" },              // updates the existing id=1 row
+  { id: 4, name: "New", plan: "free" }, // inserts when id=4 is absent
+]);
+// { inserted: 1, updated: 1 }
+```
+
+Multi-tab and lifecycle helpers operate on the bound spreadsheet:
+
+```js
+await db.addTab();          // add this schema's tab and write its header row
+await db.ensureTab();       // reuse the tab when present, otherwise add it
+await db.renameSheet("Production DB"); // rename the spreadsheet title (not the tab)
+await db.deleteSheet({ confirm: true }); // DELETE THE WHOLE SPREADSHEET, then unbind
+```
+
+`deleteSheet()` uses Drive `DELETE /files/{id}?supportsAllDrives=true`. When Drive deletion
+is unavailable because of scope/permission/configuration, it falls back to clearing this
+tab's data rows (matching the Python library). It never deletes just one tab — pass it only
+when the spreadsheet is disposable.
+
+## AccessPolicy guardrails and Python-compatible profiles
+
+`AccessPolicy` adds client-side guardrails (Google permissions remain the real security
+boundary). Attach one connection-wide or override it for a single sheet:
+
+```js
+import { AccessPolicy, connect } from "gsab-js";
+
+const policy = new AccessPolicy({
+  readOnly: false,
+  allowedSheets: [spreadsheetId],   // null/undefined means unrestricted
+  allowShare: true,
+  defaultShareRole: "reader",       // viewer/editor aliases canonicalize to reader/writer
+  maxShareRole: "commenter",
+  confirmDestructive: true,
+  onActivity: (event) => console.log(event), // hook errors never break operations
+});
+
+const conn = connect({ spreadsheetId, auth, policy });
+const db = conn.sheet(users);                 // inherits it
+const strict = conn.sheet(users, { policy: new AccessPolicy({ readOnly: true }) });
+```
+
+A read-only policy blocks every mutation (`createSheet`, tab lifecycle, inserts, updates,
+upserts, deletes, share/unshare, rename, delete). `allowedSheets` is checked before network
+calls (spreadsheets created by that manager are exempt). `confirmDestructive` requires
+`db.delete(filters, { confirm: true })` and `db.deleteSheet({ confirm: true })`. Violations
+throw `PolicyError`.
+
+`policy.toJSON()` uses the exact snake_case profile format shared with Python `gsab`, so one
+file can configure the Python library, MCP/TUI surfaces, and gsab-js:
+
+```json
+{
+  "read_only": false,
+  "allowed_sheets": ["SPREADSHEET_ID"],
+  "allow_share": true,
+  "default_share_role": "reader",
+  "max_share_role": "commenter",
+  "confirm_destructive": true
+}
+```
+
+Load one with `AccessPolicy.fromJSON(textOrObject)` in any runtime. In Node, the
+`gsab-js/node` entry also has filesystem helpers:
+
+```js
+import { loadAccessPolicy, saveAccessPolicy } from "gsab-js/node";
+
+const policy = loadAccessPolicy("./gsab-policy.json");
+saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately not serialized
+```
+
 ## Sheets API behavior and concurrency notes
 
 - `update()` and the update branch of `upsert()` write only the **changed cells**, so two
@@ -267,7 +427,7 @@ correct authorized JavaScript origins in Google Cloud Console.
   with spaces.
 
 Errors subclass `GSABError` (`AuthError`, `ValidationError`, `DuplicateKeyError`,
-`NotFoundError`, `PermissionDeniedError`, `QuotaExceededError`, `APIError`) and carry
+`NotFoundError`, `PermissionDeniedError`, `QuotaExceededError`, `APIError`, `PolicyError`) and carry
 plain-language remediation. The Sheets/Drive API retry layer retries transient status codes
 and rate-limit 403s for idempotent requests only; non-idempotent POSTs are never retried
 automatically.
@@ -291,7 +451,8 @@ The docs are also agent-friendly directly: every page has a raw-Markdown twin
 ## Roadmap
 
 - **Now:** public no-auth `read`/`query`/`watch`; authenticated CRUD; zero-dependency Edge
-  auth (`refreshTokenAuth`, `serviceAccountAuth`); browser GIS auth; typed schemas; reactive
-  cache; React `useSheet`/`useQuery`.
+  auth (`refreshTokenAuth`, `serviceAccountAuth`); browser GIS auth; typed schemas; Standard
+  Schema validation; AccessPolicy profiles; bulk upsert; multi-tab lifecycle helpers;
+  ergonomic reads/query builder; reactive cache; React `useSheet`/`useQuery`.
 - **Next:** a hosted sign-in page for near-zero-setup browser auth and richer realtime
   transport where Google makes one available.

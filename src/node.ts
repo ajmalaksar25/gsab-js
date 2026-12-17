@@ -19,7 +19,7 @@
  *      // → { GSAB_CREDENTIALS }
  *
  *      const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(schema); */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -27,8 +27,11 @@ import { packCredentials, refreshTokenAuth } from "./auth";
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 import { readToken, tokenScopesSatisfied, writeToken } from "./token-store";
+import { AccessPolicy } from "./policy";
 
 export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";
+export { AccessPolicy } from "./policy";
+export type { AccessPolicyOptions, AccessPolicyJSON } from "./policy";
 export type {
   GisAuthOptions,
   GisTokenClient,
@@ -200,4 +203,15 @@ export async function deployEnv(
   return {
     GSAB_CREDENTIALS: packCredentials({ client_id, client_secret, refresh_token: refresh }),
   };
+}
+
+/** Load an AccessPolicy JSON profile (the same snake_case file Python gsab writes). */
+export function loadAccessPolicy(path: string): AccessPolicy {
+  return AccessPolicy.fromJSON(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+}
+
+/** Save an AccessPolicy as a JSON profile shared across gsab-js, Python gsab, MCP and TUI.
+ *  The in-memory onActivity hook is deliberately not serialized. */
+export function saveAccessPolicy(policy: AccessPolicy, path: string): void {
+  writeFileSync(path, JSON.stringify(policy.toJSON(), null, 2), "utf-8");
 }

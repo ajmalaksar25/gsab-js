@@ -1,6 +1,6 @@
 ---
 name: gsab-js
-description: Use gsab-js — Google Sheets as a Backend for JavaScript/TypeScript (npm gsab-js). Zero-dependency public reads and Edge auth, authed CRUD, typed schemas, reactive cache, React useSheet/useQuery hooks, service-account and serverless deploy auth. Use when reading/writing Google Sheets from JS/TS, building a sheet-backed app, Edge worker, or React UI, or deploying sheet writes to Vercel/serverless.
+description: Use gsab-js — Google Sheets as a Backend for JavaScript/TypeScript (npm gsab-js). Zero-dependency public reads and Edge auth, authed CRUD, bulkUpsert, typed schemas, Standard Schema validation, AccessPolicy guardrails, safe query builder, reactive cache, React useSheet/useQuery hooks, service-account and serverless deploy auth. Use when reading/writing Google Sheets from JS/TS, building a sheet-backed app, Edge worker, or React UI, or deploying sheet writes to Vercel/serverless.
 ---
 
 # gsab-js — Google Sheets as a Backend (JS/TS)
@@ -56,6 +56,7 @@ const id = await db.createSheet("My App DB");              // or connect({ url/s
 await db.insert({ id: 1, name: "Ada" });
 await db.bulkInsert([{ id: 2, name: "Linus" }]);
 await db.upsert({ id: 1, plan: "team" });                  // insert-or-update on primary key
+await db.bulkUpsert([{ id: 2, name: "Linus" }, { id: 3, name: "Grace" }]);
 await db.update({ id: 1 }, { plan: "pro" });               // writes ONLY changed cells
 await db.delete({ id: 2 });
 const url = await db.share("reader");                      // "reader" | "commenter" | "writer"
@@ -65,6 +66,89 @@ const url = await db.share("reader");                      // "reader" | "commen
 client secrets", run `pip install gsab && gsab auth login` once (or pass `{clientSecretPath}`).
 Its Google libraries are optional dependencies; a missing-dependency error means install them
 (or don't use `--omit=optional`).
+
+## Ergonomic reads, lookup helpers, and safe query builder
+
+```js
+await db.read({ active: true }, {
+  limit: 20, offset: 40,                    // limit: 0 => [], no network
+  sort: ["plan", "-age"],                   // "-" descends; nulls sort last
+  fields: ["id", "name"],                   // projection; a single string also works
+});
+await db.get(1);                            // primary-key lookup, null when absent
+await db.get("ada@x", { key: "email" });
+await db.findOne({ plan: "pro" });
+await db.count({ active: true });
+db.column("email");                         // A..Z, AA.. for a schema field
+
+const rows = await db.select("id", "name")
+  .where("age", ">=", 30)
+  .where("name", "contains", "ada")
+  .where("id", "in", [1, 2, 3])             // expands to safe OR equality (gviz has no IN)
+  .orderBy("age", true).limit(10).offset(0)
+  .run();
+const sql = db.select("id").where("plan", "=", "pro").toSql();
+```
+
+`select()` is the safe way to build server-side gviz SQL: field names become column letters
+and literals are typed/escaped. Operators: `= != < <= > >= contains starts_with ends_with in
+is_null is_not_null`. Unknown fields/operators, empty `in`, objects, NaN and Infinity throw
+`ValidationError` before any SQL reaches Google.
+
+## bulkUpsert + tab/spreadsheet lifecycle
+
+```js
+const counts = await db.bulkUpsert(records);       // { inserted, updated }; last key write wins
+await db.addTab();                                 // add this schema tab + header row
+await db.ensureTab();                              // reuse existing tab or add it
+await db.renameSheet("Production DB");             // spreadsheet title, not tab title
+await db.deleteSheet({ confirm: true });           // deletes the WHOLE spreadsheet, then unbinds
+```
+
+`bulkUpsert()` uses one read, chunked appends and chunked targeted per-cell batch updates;
+non-key `unique` conflicts are rejected before writing, including intra-batch duplicates.
+`deleteSheet()` uses Drive delete and falls back to clearing data rows on Drive scope /
+permission / configuration failure. It is never a delete-one-tab operation.
+
+## AccessPolicy guardrails
+
+```js
+import { AccessPolicy } from "gsab-js";
+const policy = new AccessPolicy({
+  readOnly: false,
+  allowedSheets: [spreadsheetId],
+  allowShare: true,
+  defaultShareRole: "reader",       // viewer/editor aliases canonicalize
+  maxShareRole: "commenter",
+  confirmDestructive: true,
+  onActivity: (event) => {},        // hook failures never break ops
+});
+const conn = connect({ spreadsheetId, auth, policy });
+const db = conn.sheet(users);                       // inherits conn policy
+const ro = conn.sheet(users, { policy: { readOnly: true } });
+```
+
+Read-only blocks every mutation; `allowedSheets` is enforced before network calls (ids created
+by that manager are exempt); share roles are capped; destructive ops need
+`delete(filters, { confirm: true })` / `deleteSheet({ confirm: true })`. Violations throw
+`PolicyError`. `policy.toJSON()` is the same snake_case JSON profile as Python gsab
+(`read_only`, `allowed_sheets`, `allow_share`, `default_share_role`, `max_share_role`,
+`confirm_destructive`). Use `AccessPolicy.fromJSON(textOrObject)` anywhere, or Node helpers
+`loadAccessPolicy(path)` / `saveAccessPolicy(policy, path)` from `gsab-js/node` (`onActivity`
+is never serialized).
+
+## Standard Schema v1 validators (Zod / Valibot / ArkType)
+
+```ts
+const db = connect(SHEET_URL).sheet(users, { validator: userValidator });
+// alias: { validate: userValidator }; later: withValidator(db, userValidator)
+```
+
+Any library implementing Standard Schema v1 (`~standard.version === 1`) works with zero
+validation dependency in gsab-js. Writes are validated and transformed values are written;
+reads are parsed and TypeScript infers the validator output. Issues map to `ValidationError`
+with paths. Sync and async validators work. The validator is additive: gsab's own schema
+required/type/unique checks still run first.
 
 ## Server / serverless / Edge deploy
 
@@ -148,8 +232,10 @@ const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   read-check-write, so concurrent inserts of the same new key can race.
 - Large bulk writes are chunked (500 rows/ranges/request); a part-way failure can leave
   earlier chunks applied. `delete()` coalesces contiguous rows and deletes bottom-up.
+- Use `bulkUpsert()` for imports/sync jobs; use an `AccessPolicy` for agent-facing or
+  production managers, and require `confirmDestructive` anywhere deletes are possible.
 - Errors subclass `GSABError` (AuthError, ValidationError, DuplicateKeyError, NotFoundError,
-  PermissionDeniedError, QuotaExceededError, APIError) — messages state the fix; surface them.
+  PermissionDeniedError, QuotaExceededError, APIError, PolicyError) — messages state the fix; surface them.
 - Rate limits: ~60 reads+writes/min/user on Google's API. Poll at ≥2000ms; share one
   `createCache` rather than N pollers.
 - `watch()`, `createCache()`, `useSheet()`, and `useQuery()` are Experimental.

@@ -8,7 +8,7 @@
  *      for await (const change of db.watch()) console.log(change);
  */
 export { SheetConnection, parseSheetId, PUBLIC } from "./connection";
-export type { ConnectOptions, Credentials } from "./connection";
+export type { ConnectOptions, Credentials, SheetOptions } from "./connection";
 export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";
 export type {
   GisAuthOptions,
@@ -18,11 +18,24 @@ export type {
   ServiceAccountAuthOptions,
   ServiceAccountKey,
 } from "./auth";
-export { SheetManager } from "./manager";
-export type { ChangeSet, WatchOptions, Row, Filters, FilterOperators, ShareRole } from "./manager";
+export { SheetManager, withValidator } from "./manager";
+export type { ChangeSet, WatchOptions, ReadOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions } from "./manager";
 export { SheetCache, createCache } from "./cache";
 export type { CacheOptions, CacheEvent } from "./cache";
 export { Schema, FieldType, normalizeSchema, defineSchema } from "./schema";
+export { AccessPolicy } from "./policy";
+export type { AccessPolicyOptions, AccessPolicyJSON, CanonicalShareRole } from "./policy";
+export { QueryBuilder, formatGvizLiteral } from "./query-builder";
+export type { QueryOperator } from "./query-builder";
+export { isStandardSchema, validateStandardSchema } from "./standard-schema";
+export type {
+  StandardSchemaV1,
+  StandardSchemaV1Issue,
+  StandardSchemaV1Props,
+  StandardSchemaV1Result,
+  InferStandardInput,
+  InferStandardOutput,
+} from "./standard-schema";
 export type {
   FieldDef,
   SchemaDef,
@@ -42,6 +55,7 @@ export {
   ValidationError,
   DuplicateKeyError,
   APIError,
+  PolicyError,
 } from "./errors";
 
 import { SheetConnection } from "./connection";

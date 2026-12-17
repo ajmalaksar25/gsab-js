@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { connect, createCache, defineSchema, Schema } from "../src/index.ts";
-import type { InferInsert, InferRow } from "../src/index.ts";
+import { connect, createCache, defineSchema, Schema, withValidator } from "../src/index.ts";
+import type { InferInsert, InferRow, StandardSchemaV1 } from "../src/index.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -89,6 +89,36 @@ function compileTimeReactTypes() {
   const total: number = query.rows[0]?.total ?? 0;
   void total;
 }
+
+
+const userValidator: StandardSchemaV1<
+  { id: number; name: string; plan?: string | null },
+  { id: number; name: string; upper: string }
+> = {
+  "~standard": {
+    version: 1,
+    vendor: "types-test",
+    validate: (value) => ({ value: value as { id: number; name: string; upper: string } }),
+  },
+};
+
+async function compileTimeStandardSchemaTypes() {
+  const validated = connect("1abcDEF-_xyz").sheet(users, { validator: userValidator });
+  const rows = await validated.read();
+  const upper: string = rows[0].upper;
+  void upper;
+  // @ts-expect-error the parsed output replaces the unvalidated row shape
+  rows[0].plan;
+  await validated.insert({ id: 1, name: "Ada" });
+  // @ts-expect-error standard-schema input still rejects a wrong id type
+  await validated.insert({ id: "1", name: "Ada" });
+
+  const helper = withValidator(connect("1abcDEF-_xyz").sheet(users), userValidator);
+  const helperRows = await helper.read();
+  const helperUpper: string = helperRows[0].upper;
+  void helperUpper;
+}
+void compileTimeStandardSchemaTypes;
 
 void compileTimeApiTypes;
 void compileTimeReactTypes;
