@@ -176,3 +176,33 @@ test("runGvizQuery passes the caller's AbortSignal to fetch", async () => {
     restore();
   }
 });
+
+test("runGvizQuery invalidates and refreshes a token once after a 401", async () => {
+  let refreshed = false;
+  let invalidateCalls = 0;
+  const auth = {
+    invalidate() {
+      invalidateCalls += 1;
+      refreshed = true;
+    },
+    async getToken() {
+      return refreshed ? "FRESH" : "STALE";
+    },
+  };
+  const orig = globalThis.fetch;
+  const authorizations: unknown[] = [];
+  let n = 0;
+  globalThis.fetch = (async (_url: string | URL, init: RequestInit = {}) => {
+    authorizations.push((init.headers as Record<string, string> | undefined)?.Authorization);
+    n += 1;
+    return n === 1 ? jsonResponse("expired", 401) : jsonResponse(payload([[1, "Ada"]]));
+  }) as typeof fetch;
+  try {
+    const rows = await runGvizQuery("ID", "SELECT *", { token: "STALE", auth, retries: 0 });
+    assert.deepEqual(rows, [{ id: 1, name: "Ada" }]);
+    assert.equal(invalidateCalls, 1);
+    assert.deepEqual(authorizations, ["Bearer STALE", "Bearer FRESH"]);
+  } finally {
+    globalThis.fetch = orig;
+  }
+});

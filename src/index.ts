@@ -9,12 +9,29 @@
  */
 export { SheetConnection, parseSheetId, PUBLIC } from "./connection";
 export type { ConnectOptions, Credentials } from "./connection";
+export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";
+export type {
+  GisAuthOptions,
+  GisTokenClient,
+  GisTokenResponse,
+  RefreshTokenOptions,
+  ServiceAccountAuthOptions,
+  ServiceAccountKey,
+} from "./auth";
 export { SheetManager } from "./manager";
-export type { ChangeSet, WatchOptions, Row, Filters, ShareRole } from "./manager";
+export type { ChangeSet, WatchOptions, Row, Filters, FilterOperators, ShareRole } from "./manager";
 export { SheetCache, createCache } from "./cache";
 export type { CacheOptions, CacheEvent } from "./cache";
-export { Schema, FieldType, normalizeSchema } from "./schema";
-export type { FieldDef, SchemaDef, FieldTypeName } from "./schema";
+export { Schema, FieldType, normalizeSchema, defineSchema } from "./schema";
+export type {
+  FieldDef,
+  SchemaDef,
+  FieldTypeName,
+  InferRow,
+  InferInsert,
+  InferRowFields,
+  InferInsertFields,
+} from "./schema";
 export {
   GSABError,
   AuthError,

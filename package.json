@@ -18,6 +18,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./auth": {
+      "import": {
+        "types": "./dist/auth.d.ts",
+        "default": "./dist/auth.js"
+      },
+      "require": {
+        "types": "./dist/auth.d.cts",
+        "default": "./dist/auth.cjs"
+      }
+    },
     "./node": {
       "import": {
         "types": "./dist/node.d.ts",
@@ -96,13 +106,13 @@
     "tsx": "^4.22.4",
     "typescript": "^5.9.3"
   },
-  "dependencies": {
-    "@google-cloud/local-auth": "^3.0.1",
-    "google-auth-library": "^10.9.0"
-  },
   "overrides": {
     "rolldown": "1.0.0-beta.35",
     "rollup-plugin-dts": "6.2.3",
     "ws": "8.23.2"
+  },
+  "optionalDependencies": {
+    "@google-cloud/local-auth": "^3.0.1",
+    "google-auth-library": "^10.9.0"
   }
 }

@@ -14,10 +14,10 @@
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
-export interface CacheOptions {
+export interface CacheOptions<TRow extends Row = Row> {
   /** Milliseconds between polls (default 2000). */
   interval?: number;
-  filters?: Filters;
+  filters?: Filters<TRow>;
   /** Field to key rows on (defaults to the schema's primary key, else whole-row identity). */
   key?: string;
 }
@@ -51,12 +51,12 @@ function waitForVisible(signal: AbortSignal): Promise<void> {
   });
 }
 
-export class SheetCache {
-  private manager: SheetManager;
+export class SheetCache<TRow extends Row = Row> {
+  private manager: SheetManager<TRow, any>;
   private interval: number;
-  private filters?: Filters;
+  private filters?: Filters<TRow>;
   private key?: string;
-  private snapshot = new Map<unknown, Row>();
+  private snapshot = new Map<unknown, TRow>();
   private listeners: Map<CacheEvent, Handler[]> = new Map();
   private controller?: AbortController;
   private task?: Promise<void>;
@@ -66,14 +66,14 @@ export class SheetCache {
   private pollFailures = 0;
   private _loaded = false;
 
-  constructor(manager: SheetManager, opts: CacheOptions = {}) {
+  constructor(manager: SheetManager<TRow, any>, opts: CacheOptions<TRow> = {}) {
     this.manager = manager;
     this.interval = opts.interval ?? 2000;
     this.filters = opts.filters;
     this.key = opts.key ?? manager.schema?.primaryKey ?? undefined;
   }
 
-  private _k(row: Row): unknown {
+  private _k(row: TRow): unknown {
     return this.key ? row[this.key] : JSON.stringify(row);
   }
 
@@ -81,10 +81,10 @@ export class SheetCache {
    *  `insert`/`delete` → (row); `update` → (row, prev); `change` → (ChangeSet);
    *  `ready` → (rows); `sync` → (rows) after every successful poll, changed or not;
    *  `error` → (err). */
-  on(event: "insert" | "delete", handler: (row: Row) => void): () => void;
-  on(event: "update", handler: (row: Row, prev: Row | undefined) => void): () => void;
-  on(event: "change", handler: (change: ChangeSet) => void): () => void;
-  on(event: "ready" | "sync", handler: (rows: Row[]) => void): () => void;
+  on(event: "insert" | "delete", handler: (row: TRow) => void): () => void;
+  on(event: "update", handler: (row: TRow, prev: TRow | undefined) => void): () => void;
+  on(event: "change", handler: (change: ChangeSet<TRow>) => void): () => void;
+  on(event: "ready" | "sync", handler: (rows: TRow[]) => void): () => void;
   on(event: "error", handler: (err: unknown) => void): () => void;
   on(event: CacheEvent, handler: Handler): () => void {
     const list = this.listeners.get(event) ?? [];
@@ -112,12 +112,12 @@ export class SheetCache {
   }
 
   /** Current cached rows (from the last poll). */
-  all(): Row[] {
+  all(): TRow[] {
     return [...this.snapshot.values()];
   }
 
   /** The cached row for a key value, or undefined. */
-  get(key: unknown): Row | undefined {
+  get(key: unknown): TRow | undefined {
     return this.snapshot.get(key);
   }
 
@@ -148,10 +148,10 @@ export class SheetCache {
     const rows = await this.manager.read(this.filters);
     // stop() while the read was in flight supersedes it: no post-stop state writes or events.
     if (generation !== this.generation) return;
-    const next = new Map<unknown, Row>(rows.map((r) => [this._k(r), r]));
-    const added: Row[] = [];
-    const updated: [Row, Row | undefined][] = [];
-    const removed: Row[] = [];
+    const next = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
+    const added: TRow[] = [];
+    const updated: [TRow, TRow | undefined][] = [];
+    const removed: TRow[] = [];
     for (const [k, row] of next) {
       const prev = this.snapshot.get(k);
       if (prev === undefined) added.push(row);
@@ -200,7 +200,7 @@ export class SheetCache {
     // Coordinate with a manual/in-flight refresh instead of racing it with a second read.
     if (this.inflight) await this.inflight.catch(() => {});
     if (controller.signal.aborted || this.controller !== controller) return this;
-    let rows: Row[];
+    let rows: TRow[];
     try {
       rows = await this.manager.read(this.filters);
     } catch (e) {
@@ -211,7 +211,7 @@ export class SheetCache {
     // stop() (or stop()+start()) ran while the read was in flight: this call was superseded —
     // don't touch the snapshot or spawn a second poll loop.
     if (controller.signal.aborted || this.controller !== controller) return this;
-    this.snapshot = new Map(rows.map((r) => [this._k(r), r]));
+    this.snapshot = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
     this._loaded = true;
     this.pollFailures = 0;
     this._emit("ready", this.all());
@@ -253,6 +253,9 @@ export class SheetCache {
 }
 
 /** Create a reactive cache over a sheet. See {@link SheetCache}. */
-export function createCache(manager: SheetManager, opts: CacheOptions = {}): SheetCache {
+export function createCache<TRow extends Row = Row>(
+  manager: SheetManager<TRow, any>,
+  opts: CacheOptions<TRow> = {},
+): SheetCache<TRow> {
   return new SheetCache(manager, opts);
 }

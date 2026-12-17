@@ -21,16 +21,18 @@
  *  Experimental — same polling envelope as `createCache()`. */
 "use client";
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { SheetCache, createCache } from "./cache";
 import type { CacheOptions } from "./cache";
 import type { Row, SheetManager } from "./manager";
 
-export interface UseSheetOptions extends CacheOptions {
+export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TRow> {
   /** Rows already available from SSR/initial render. They render immediately (loading=false)
    *  and are replaced by the first live snapshot. */
-  initialData?: Row[];
+  initialData?: TRow[];
+  /** Set false to skip starting/fetching (for conditional queries). Defaults to true. */
+  enabled?: boolean;
 }
 
 export interface UseSheetResult<T extends Row = Row> {
@@ -42,18 +44,18 @@ export interface UseSheetResult<T extends Row = Row> {
    *  INITIAL load failed there is no next poll — `refresh()` retries and restarts it. */
   error: unknown;
   /** The underlying cache — escape hatch for `get()`, `on()`, `size`, … */
-  cache: SheetCache;
+  cache: SheetCache<T>;
   /** Re-read now instead of waiting for the next poll. Failures land in `error`. */
   refresh: () => Promise<void>;
 }
 
-type State = { rows: Row[]; loading: boolean; error: unknown };
+type State<TRow extends Row = Row> = { rows: TRow[]; loading: boolean; error: unknown };
 
-interface Store {
-  cache: SheetCache;
+interface Store<TRow extends Row = Row> {
+  cache: SheetCache<TRow>;
   subscribe: (onChange: () => void) => () => void;
-  getSnapshot: () => State;
-  getServerSnapshot: () => State;
+  getSnapshot: () => State<TRow>;
+  getServerSnapshot: () => State<TRow>;
   refresh: () => Promise<void>;
 }
 
@@ -72,26 +74,32 @@ function serializeForDeps(v: unknown): string {
   return JSON.stringify(v) ?? "undefined";
 }
 
-function makeStore(source: SheetManager | SheetCache, opts: UseSheetOptions): Store {
+function makeStore<TRow extends Row>(
+  source: SheetManager<TRow, any> | SheetCache<TRow>,
+  opts: UseSheetOptions<TRow>,
+): Store<TRow> {
   const owned = !(source instanceof SheetCache);
-  const cache = owned ? createCache(source, opts) : source;
+  const cache = (owned ? createCache(source as SheetManager<TRow, any>, opts) : source) as SheetCache<TRow>;
   const hasInitial = opts.initialData !== undefined;
-  let state: State = cache.loaded
-    ? { rows: cache.all(), loading: false, error: undefined }
-    : hasInitial
-      ? { rows: opts.initialData!, loading: false, error: undefined }
-      : { rows: cache.all(), loading: true, error: undefined };
+  const enabled = opts.enabled !== false;
+  let state: State<TRow> = !enabled
+    ? { rows: cache.loaded ? cache.all() : (opts.initialData ?? []), loading: false, error: undefined }
+    : cache.loaded
+      ? { rows: cache.all(), loading: false, error: undefined }
+      : hasInitial
+        ? { rows: opts.initialData!, loading: false, error: undefined }
+        : { rows: cache.all(), loading: true, error: undefined };
   // A fixed object — useSyncExternalStore's server snapshot must be deterministic.
-  const serverSnapshot: State = {
-    rows: opts.initialData ?? [],
-    loading: !hasInitial,
+  const serverSnapshot: State<TRow> = {
+    rows: opts.initialData ?? ([] as TRow[]),
+    loading: enabled && !hasInitial,
     error: undefined,
   };
   const listeners = new Set<() => void>();
   const offs: Array<() => void> = [];
   let attachGeneration = 0;
 
-  const set = (patch: Partial<State>) => {
+  const set = (patch: Partial<State<TRow>>) => {
     state = { ...state, ...patch };
     for (const onChange of listeners) onChange();
   };
@@ -99,6 +107,7 @@ function makeStore(source: SheetManager | SheetCache, opts: UseSheetOptions): St
   const attach = () => {
     attachGeneration += 1;
     const generation = attachGeneration;
+    if (!enabled) return; // disabled queries never subscribe or fetch
     offs.push(
       cache.on("ready", (rows) => set({ rows, loading: false, error: undefined })),
       cache.on("change", () => set({ rows: cache.all(), error: undefined })),
@@ -147,6 +156,7 @@ function makeStore(source: SheetManager | SheetCache, opts: UseSheetOptions): St
     getSnapshot: () => state,
     getServerSnapshot: () => serverSnapshot,
     async refresh() {
+      if (!enabled) return;
       const generation = attachGeneration;
       try {
         // If the poller never got going (failed initial load), retry the whole start —
@@ -170,17 +180,17 @@ function makeStore(source: SheetManager | SheetCache, opts: UseSheetOptions): St
  *  SheetCache (`createCache(...)`; the hook only subscribes). `opts` applies when a manager
  *  is passed; `opts.filters` is compared by value (RegExp included), so an inline literal is fine. */
 export function useSheet<T extends Row = Row>(
-  source: SheetManager | SheetCache,
-  opts: UseSheetOptions = {},
+  source: SheetManager<T, any> | SheetCache<T>,
+  opts: UseSheetOptions<T> = {},
 ): UseSheetResult<T> {
-  const { interval, key } = opts;
+  const { interval, key, enabled = true } = opts;
   const filtersKey = serializeForDeps(opts.filters ?? null);
   const initialDataKey = serializeForDeps(opts.initialData ?? null);
   // Recreate the store only when the source or a meaningful option actually changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const store = useMemo(
     () => makeStore(source, opts),
-    [source, interval, key, filtersKey, initialDataKey],
+    [source, interval, key, enabled, filtersKey, initialDataKey],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   return {
@@ -190,4 +200,69 @@ export function useSheet<T extends Row = Row>(
     cache: store.cache,
     refresh: store.refresh,
   };
+}
+
+export interface UseQueryOptions<TRow extends Row = Row> {
+  /** Milliseconds between reactive query refreshes (default 2000). Set <=0 for manual-only. */
+  interval?: number;
+  /** Set false to skip fetching. Defaults to true. */
+  enabled?: boolean;
+  /** Rows already available from SSR/initial render. */
+  initialData?: TRow[];
+}
+
+export interface UseQueryResult<TRow extends Row = Row> {
+  rows: TRow[];
+  loading: boolean;
+  error: unknown;
+  /** Re-run the gviz query now. */
+  refresh: () => Promise<void>;
+}
+
+/** Subscribe a component to a reactive server-side gviz SQL query. The query runs on mount
+ *  and then every `interval` ms while enabled; `refresh()` runs it manually. Unlike read(),
+ *  gviz SQL columns are referenced by letter (`SELECT A, D WHERE ...`). */
+export function useQuery<TRow extends Row = Row>(
+  manager: Pick<SheetManager<any, any>, "query">,
+  sql: string,
+  opts: UseQueryOptions<TRow> = {},
+): UseQueryResult<TRow> {
+  const { interval = 2000, enabled = true } = opts;
+  const request = useRef(0);
+  const [state, setState] = useState<{ rows: TRow[]; loading: boolean; error: unknown }>(() => ({
+    rows: opts.initialData ?? [],
+    loading: enabled && opts.initialData === undefined,
+    error: undefined,
+  }));
+
+  const refresh = useCallback(async () => {
+    if (!enabled) return;
+    const id = ++request.current;
+    try {
+      const rows = (await manager.query(sql)) as TRow[];
+      if (id === request.current) setState({ rows, loading: false, error: undefined });
+    } catch (error) {
+      if (id === request.current) {
+        setState((prev) => ({ ...prev, loading: false, error }));
+      }
+    }
+  }, [manager, sql, enabled]);
+
+  useEffect(() => {
+    if (!enabled) {
+      request.current += 1; // supersede an in-flight request so it cannot write after disable
+      setState((prev) => ({ ...prev, loading: false }));
+      return;
+    }
+    setState((prev) => ({ ...prev, loading: true, error: undefined }));
+    void refresh();
+    if (interval <= 0) return;
+    const timer = setInterval(() => void refresh(), interval);
+    return () => {
+      request.current += 1; // supersede the in-flight request for this sql/manager generation
+      clearInterval(timer);
+    };
+  }, [manager, sql, interval, enabled, refresh]);
+
+  return { rows: state.rows, loading: state.loading, error: state.error, refresh };
 }

@@ -11,6 +11,7 @@ import {
   RETRYABLE_STATUSES,
   ValidationError,
 } from "./errors";
+import type { Credentials } from "./connection";
 import type { Row } from "./manager";
 import { backoffDelay, drainBody, requestSignal, retryAfterMs, sleep } from "./util";
 
@@ -112,6 +113,8 @@ export interface GvizOptions {
   dropUnlabeled?: boolean;
   /** Abort the query (used by watch()). */
   signal?: AbortSignal;
+  /** Token provider used for a one-time invalidate-and-refresh retry after a 401. */
+  auth?: Credentials;
 }
 
 function isRateLimitError(text: string): boolean {
@@ -122,11 +125,13 @@ function isRateLimitError(text: string): boolean {
 /** Execute a gviz query, retrying transient failures (429/5xx, dropped connections) with
  *  backoff, and mapping a final failure to a friendly GSAB error. */
 export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
-  const { sheet, token, retries = 4, baseDelay = 500, timeout = 30000, signal } = opts;
+  const { sheet, retries = 4, baseDelay = 500, timeout = 30000, signal, auth } = opts;
+  let token = opts.token;
+  let refreshedUnauthorized = false;
   const url = buildGvizUrl(id, sql, sheet);
-  const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     let resp: Response;
     const linked = requestSignal(timeout, signal);
@@ -145,6 +150,17 @@ export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = 
       );
     }
     linked.cleanup();
+    if (resp.status === 401 && !refreshedUnauthorized && auth?.invalidate) {
+      refreshedUnauthorized = true;
+      auth.invalidate();
+      const fresh = await auth.getToken();
+      if (fresh && fresh !== token) {
+        await drainBody(resp);
+        token = fresh;
+        attempt -= 1; // the unauthorized attempt doesn't consume the transient-retry budget
+        continue;
+      }
+    }
     if (resp.status >= 400) {
       let text: string | undefined;
       if (RETRYABLE_STATUSES.has(resp.status) && attempt < retries) {

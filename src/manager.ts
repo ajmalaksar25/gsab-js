@@ -10,6 +10,7 @@ import {
 import { DuplicateKeyError, NotFoundError, ValidationError } from "./errors";
 import { runGvizQuery } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
+import type { ApiOptions } from "./rest";
 import { sleep } from "./util";
 import { applyDefaults, validateRecord } from "./validate";
 import { FieldType } from "./schema";
@@ -26,20 +27,45 @@ function colLetter(index: number): string {
 }
 
 export type Row = Record<string, unknown>;
-export type Filters = Record<string, unknown>;
+
+/** Typed filter operators for one field. `$regex` accepts a pattern string or a native RegExp;
+ *  the other operators carry the field's value type. */
+export type FilterOperators<T = unknown> = {
+  $eq?: T;
+  $ne?: T;
+  $gt?: T;
+  $gte?: T;
+  $lt?: T;
+  $lte?: T;
+  $in?: T[];
+  $nin?: T[];
+  $contains?: unknown;
+  $regex?: string | RegExp;
+};
+
+type TypedFilters<TRow extends Row> = {
+  [K in keyof TRow]?: TRow[K] | FilterOperators<TRow[K]>;
+};
+
+/** Client-side read/update/delete filters. Schemaless managers keep the original open
+ *  `Record<string, unknown>` shape; a defineSchema()-typed manager restricts keys and
+ *  operator values to the inferred row shape. */
+export type Filters<TRow extends Row = Row> = string extends keyof TRow
+  ? Record<string, unknown>
+  : TypedFilters<TRow>;
 /** Public-link roles for share(); "editor"/"viewer" are aliases (Sheets UI terms). */
 export type ShareRole = "reader" | "commenter" | "writer" | "editor" | "viewer";
 
-export interface ChangeSet {
-  added: Row[];
-  updated: Row[];
-  removed: Row[];
+export interface ChangeSet<TRow extends Row = Row> {
+  added: TRow[];
+  updated: TRow[];
+  removed: TRow[];
 }
 
-export interface WatchOptions {
+export interface WatchOptions<TRow extends Row = Row> {
   /** Milliseconds between polls (JS convention; the Python lib uses seconds). */
   interval?: number;
-  filters?: Filters;
+  filters?: Filters<TRow>;
   /** Field to diff on (defaults to the schema's primary key, else whole-row identity). */
   key?: string;
   /** Yield the current rows as `added` before watching for changes. */
@@ -127,14 +153,24 @@ function blankRow(cells: unknown[] | undefined): boolean {
   return !cells?.length || cells.every((c) => c === null || c === undefined || c === "");
 }
 
+function chunks<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/** Sheets comfortably accepts moderate batches; 500 rows/ranges per request stays well under
+ *  URL/payload limits while avoiding one request per row on large writes. */
+const WRITE_CHUNK_SIZE = 500;
+
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
  *  (create / insert / update / delete / upsert / share via the Sheets + Drive REST API). */
-export class SheetManager {
+export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   connection: SheetConnection;
-  schema?: Schema;
+  schema?: Schema<TRow, TInsert>;
   private _gidCache = new Map<string, number>();
 
-  constructor(connection: SheetConnection, schema?: Schema) {
+  constructor(connection: SheetConnection, schema?: Schema<TRow, TInsert>) {
     this.connection = connection;
     this.schema = schema;
   }
@@ -162,6 +198,10 @@ export class SheetManager {
     return this.connection.getToken();
   }
 
+  private _api(opts: ApiOptions = {}): ApiOptions {
+    return { ...opts, auth: this.connection.auth };
+  }
+
   /** Reject misspelled fields on writes — silently ignoring them loses user data. */
   private _assertKnownFields(record: Row, what: string): void {
     if (!this.schema) return;
@@ -179,33 +219,34 @@ export class SheetManager {
   // --- reads (gviz — work on a public sheet with no auth) --------------------
 
   /** Read rows, optionally filtered client-side (`{field: value}` or `{field: {$op: value}}`). */
-  async read(filters?: Filters, opts: ReadOptions = {}): Promise<Row[]> {
+  async read(filters?: Filters<TRow>, opts: ReadOptions = {}): Promise<TRow[]> {
     const token = await this._token();
     const rows = await runGvizQuery(this._id, "SELECT *", {
       sheet: this.schema?.name,
       token,
+      auth: this.connection.auth,
       dropUnlabeled: true,
       signal: opts.signal,
     });
-    const typed = coerceRows(rows, this.schema);
-    return filters ? typed.filter((r) => matchesFilters(r, filters, this.schema)) : typed;
+    const typed = coerceRows(rows, this.schema) as TRow[];
+    return filters ? typed.filter((r) => matchesFilters(r, filters as Record<string, unknown>, this.schema)) : typed;
   }
 
   /** Run a server-side gviz query (columns by letter, e.g. "SELECT A, D WHERE D = 'pro'"). */
   async query(sql: string, opts: ReadOptions = {}): Promise<Row[]> {
     const token = await this._token();
-    return runGvizQuery(this._id, sql, { sheet: this.schema?.name, token, signal: opts.signal });
+    return runGvizQuery(this._id, sql, { sheet: this.schema?.name, token, auth: this.connection.auth, signal: opts.signal });
   }
 
   /** Poll + diff; yields `{added, updated, removed}`. Experimental — polling, not push. */
-  async *watch(opts: WatchOptions = {}): AsyncGenerator<ChangeSet> {
+  async *watch(opts: WatchOptions<TRow> = {}): AsyncGenerator<ChangeSet<TRow>> {
     const { interval = 2000, filters, emitInitial = true, signal } = opts;
     const key = opts.key ?? this.schema?.primaryKey ?? undefined;
-    let previous = new Map<unknown, Row>();
+    let previous = new Map<unknown, TRow>();
     let first = true;
     while (true) {
       if (signal?.aborted) return;
-      let rows: Row[];
+      let rows: TRow[];
       try {
         rows = await this.read(filters, { signal });
       } catch (e) {
@@ -213,15 +254,15 @@ export class SheetManager {
         throw e;
       }
       if (signal?.aborted) return;
-      const current = new Map<unknown, Row>(rows.map((r) => [rowKey(r, key, this.schema), r]));
+      const current = new Map<unknown, TRow>(rows.map((r) => [rowKey(r, key, this.schema), r]));
       if (first) {
         if (emitInitial && current.size) {
           yield { added: [...current.values()], updated: [], removed: [] };
         }
       } else {
-        const added: Row[] = [];
-        const updated: Row[] = [];
-        const removed: Row[] = [];
+        const added: TRow[] = [];
+        const updated: TRow[] = [];
+        const removed: TRow[] = [];
         for (const [k, r] of current) {
           if (!previous.has(k)) added.push(r);
           else if (JSON.stringify(r) !== JSON.stringify(previous.get(k))) updated.push(r);
@@ -238,7 +279,7 @@ export class SheetManager {
   // --- write helpers (authenticated) ----------------------------------------
 
   private async _headers(token: string | null): Promise<string[]> {
-    const res = await sheetsApi(token, this._valuesUrl("1:1"));
+    const res = await sheetsApi(token, this._valuesUrl("1:1"), this._api());
     const row: unknown[] = (res.values && res.values[0]) || [];
     if (row.length) return row.map(String);
     if (this.schema) return this.schema.fieldNames;
@@ -247,11 +288,12 @@ export class SheetManager {
 
   private async _grid(
     token: string | null,
-  ): Promise<{ headers: string[]; rows: { rowIndex: number; record: Row }[] }> {
+  ): Promise<{ headers: string[]; rows: { rowIndex: number; record: TRow }[] }> {
     const res = await sheetsApi(
       token,
       `/${this._id}/values/${encodeURIComponent(this._qtab())}` +
         "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING",
+      this._api(),
     );
     const values: unknown[][] = res.values || [];
     const headers = values.length
@@ -265,7 +307,7 @@ export class SheetManager {
       .slice(1)
       .map((cells, i) => ({
         rowIndex: i + 2, // header occupies row 1
-        record: rowToRecord(cells, headers, this.schema),
+        record: rowToRecord(cells, headers, this.schema) as TRow,
         blank: blankRow(cells),
       }))
       .filter((x) => !x.blank)
@@ -277,7 +319,7 @@ export class SheetManager {
     const cacheKey = `${this._id}::${this._tab}`;
     const cached = this._gidCache.get(cacheKey);
     if (cached !== undefined) return cached;
-    const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`);
+    const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`, this._api());
     const sheets: { properties?: { sheetId?: number; title?: string } }[] = meta.sheets || [];
     const match = sheets.find((s) => s.properties?.title === this._tab);
     if (!match || match.properties?.sheetId === undefined) {
@@ -298,7 +340,7 @@ export class SheetManager {
     return JSON.stringify(fromCell(v, this.schema.fields[field].type));
   }
 
-  private _checkUnique(existing: Row[], incoming: Row[]): void {
+  private _checkUnique(existing: TRow[], incoming: TInsert[]): void {
     if (!this.schema?.uniqueFields.length) return;
     for (const field of this.schema.uniqueFields) {
       // Canonicalize both sides to the same typed form so "1" and 1 collide for an integer key.
@@ -321,9 +363,9 @@ export class SheetManager {
   /** Enforce unique/primaryKey on update(): one row may take a value no OTHER row holds;
    *  writing one non-null unique value onto many rows can never succeed. */
   private _checkUpdateUnique(
-    gridRows: { rowIndex: number; record: Row }[],
-    matches: { rowIndex: number; record: Row }[],
-    updates: Row,
+    gridRows: { rowIndex: number; record: TRow }[],
+    matches: { rowIndex: number; record: TRow }[],
+    updates: Partial<TInsert>,
   ): void {
     if (!this.schema?.uniqueFields.length) return;
     for (const field of this.schema.uniqueFields) {
@@ -350,8 +392,8 @@ export class SheetManager {
   /** Enforce the non-key unique fields on both upsert branches (the key itself is already
    *  matched by upsert's lookup). */
   private _checkUpsertUnique(
-    gridRows: { rowIndex: number; record: Row }[],
-    data: Row,
+    gridRows: { rowIndex: number; record: TRow }[],
+    data: TInsert,
     key: string,
     excludeRowIndex?: number,
   ): void {
@@ -375,22 +417,27 @@ export class SheetManager {
     token: string | null,
     rows: (string | number | boolean)[][],
   ): Promise<void> {
-    // The append endpoint is a method suffix on the range: .../values/{range}:append
-    await sheetsApi(
-      token,
-      this._valuesUrl("A1", ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"),
-      { method: "POST", body: { values: rows } },
-    );
+    // The append endpoint is a method suffix on the range: .../values/{range}:append.
+    // Large imports are chunked sequentially to stay well under Sheets payload limits.
+    for (const chunk of chunks(rows, WRITE_CHUNK_SIZE)) {
+      await sheetsApi(
+        token,
+        this._valuesUrl("A1", ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"),
+        this._api({ method: "POST", body: { values: chunk } }),
+      );
+    }
   }
 
   private async _batchWrite(
     token: string | null,
     data: { range: string; values: (string | number | boolean)[][] }[],
   ): Promise<void> {
-    await sheetsApi(token, `/${this._id}/values:batchUpdate`, {
-      method: "POST",
-      body: { valueInputOption: "RAW", data },
-    });
+    for (const chunk of chunks(data, WRITE_CHUNK_SIZE)) {
+      await sheetsApi(token, `/${this._id}/values:batchUpdate`, this._api({
+        method: "POST",
+        body: { valueInputOption: "RAW", data: chunk },
+      }));
+    }
   }
 
   /** One targeted cell-write per changed field on a row (fields not in the header are skipped).
@@ -399,7 +446,7 @@ export class SheetManager {
   private _cellWrites(
     headers: string[],
     rowIndex: number,
-    fields: Row,
+    fields: Partial<TInsert>,
   ): { range: string; values: (string | number | boolean)[][] }[] {
     return Object.keys(fields)
       .map((f) => ({ f, idx: headers.indexOf(f) }))
@@ -415,31 +462,31 @@ export class SheetManager {
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
     const token = await this._token();
-    const res = await sheetsApi(token, "", {
+    const res = await sheetsApi(token, "", this._api({
       method: "POST",
       body: { properties: { title }, sheets: [{ properties: { title: this._tab } }] },
-    });
+    }));
     this.connection.spreadsheetId = res.spreadsheetId;
     this._gidCache.clear();
     if (this.schema) {
-      await sheetsApi(token, this._valuesUrl("A1", "?valueInputOption=RAW"), {
+      await sheetsApi(token, this._valuesUrl("A1", "?valueInputOption=RAW"), this._api({
         method: "PUT",
         body: { values: [this.schema.fieldNames] },
-      });
+      }));
     }
     return res.spreadsheetId;
   }
 
   /** Append one row. Enforces `unique`/`primaryKey` (read-check-write); raises DuplicateKeyError. */
-  async insert(data: Row): Promise<void> {
+  async insert(data: TInsert): Promise<void> {
     await this.bulkInsert([data]);
   }
 
   /** Append many rows in one call; returns the count. Enforces `unique`/`primaryKey`. */
-  async bulkInsert(records: Row[]): Promise<number> {
+  async bulkInsert(records: TInsert[]): Promise<number> {
     if (!records.length) return 0;
     const token = await this._token();
-    const prepared = records.map((r) => (this.schema ? applyDefaults(this.schema, r) : r));
+    const prepared = records.map((r) => (this.schema ? (applyDefaults(this.schema, r) as TInsert) : r));
     if (this.schema) prepared.forEach((r) => validateRecord(this.schema!, r));
     let headers: string[];
     if (this.schema?.uniqueFields.length) {
@@ -461,7 +508,7 @@ export class SheetManager {
 
   /** Update every row matching `filters` with `updates` (omitted fields keep their value).
    *  Returns the number of rows changed. */
-  async update(filters: Filters, updates: Row): Promise<number> {
+  async update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
     if (!filters || Object.keys(filters).length === 0) {
       throw new ValidationError(
         "update() needs at least one filter — an empty filter would update every row.",
@@ -472,7 +519,7 @@ export class SheetManager {
     if (this.schema) validateRecord(this.schema, updates, true);
     const token = await this._token();
     const grid = await this._grid(token);
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
+    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
     if (!matches.length) return 0;
     this._checkUpdateUnique(grid.rows, matches, updates);
     // Write only the changed cells (not the whole row) so concurrent edits to different
@@ -483,7 +530,7 @@ export class SheetManager {
   }
 
   /** Delete every row matching `filters`. Returns the number of rows deleted. */
-  async delete(filters: Filters): Promise<number> {
+  async delete(filters: Filters<TRow>): Promise<number> {
     if (!filters || Object.keys(filters).length === 0) {
       throw new ValidationError(
         "delete() needs at least one filter — an empty filter would delete every row.",
@@ -491,23 +538,31 @@ export class SheetManager {
     }
     const token = await this._token();
     const grid = await this._grid(token);
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
+    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
     if (!matches.length) return 0;
     const gid = await this._sheetGid(token);
-    const requests = matches
-      .map((m) => m.rowIndex)
-      .sort((a, b) => b - a) // delete bottom-up so earlier removals don't shift later indices
-      .map((r) => ({
-        deleteDimension: {
-          range: { sheetId: gid, dimension: "ROWS", startIndex: r - 1, endIndex: r },
-        },
-      }));
-    await sheetsApi(token, `/${this._id}:batchUpdate`, { method: "POST", body: { requests } });
+    // Coalesce contiguous physical rows into one deleteDimension range. Groups are still
+    // applied bottom-up so removing an upper range cannot shift a lower range's indices.
+    const sorted = matches.map((m) => m.rowIndex).sort((a, b) => a - b);
+    const ranges: { startIndex: number; endIndex: number }[] = [];
+    for (const rowIndex of sorted) {
+      const startIndex = rowIndex - 1;
+      const endIndex = rowIndex;
+      const last = ranges.at(-1);
+      if (last && last.endIndex === startIndex) last.endIndex = endIndex;
+      else ranges.push({ startIndex, endIndex });
+    }
+    const requests = ranges.reverse().map((range) => ({
+      deleteDimension: {
+        range: { sheetId: gid, dimension: "ROWS", ...range },
+      },
+    }));
+    await sheetsApi(token, `/${this._id}:batchUpdate`, this._api({ method: "POST", body: { requests } }));
     return matches.length;
   }
 
   /** Insert, or update the row whose key matches (default key = the schema's primaryKey). */
-  async upsert(data: Row, opts: { key?: string } = {}): Promise<"inserted" | "updated"> {
+  async upsert(data: TInsert, opts: { key?: string } = {}): Promise<"inserted" | "updated"> {
     const key = opts.key ?? this.schema?.primaryKey ?? undefined;
     if (!key) {
       throw new ValidationError(
@@ -532,7 +587,7 @@ export class SheetManager {
       if (writes.length) await this._batchWrite(token, writes);
       return "updated";
     }
-    const prepared = this.schema ? applyDefaults(this.schema, data) : data;
+    const prepared = (this.schema ? applyDefaults(this.schema, data) : data) as TInsert;
     if (this.schema) validateRecord(this.schema, prepared);
     this._checkUpsertUnique(grid.rows, prepared, key);
     await this._append(token, [recordToRow(prepared, grid.headers, this.schema)]);
@@ -544,10 +599,10 @@ export class SheetManager {
   /** Make the sheet public (anyone with the link) and return its URL. */
   async share(role: ShareRole = "reader"): Promise<string> {
     const token = await this._token();
-    await driveApi(token, `/files/${this._id}/permissions?fields=id`, {
+    await driveApi(token, `/files/${this._id}/permissions?fields=id`, this._api({
       method: "POST",
       body: { type: "anyone", role: normShareRole(role) },
-    });
+    }));
     return `https://docs.google.com/spreadsheets/d/${this._id}/edit`;
   }
 
@@ -557,15 +612,19 @@ export class SheetManager {
     const list = await driveApi(
       token,
       `/files/${this._id}/permissions?fields=permissions(id,type)`,
+      this._api(),
     );
     const anyone = (list.permissions || []).find((p: { type?: string }) => p.type === "anyone");
     if (anyone) {
-      await driveApi(token, `/files/${this._id}/permissions/${anyone.id}`, { method: "DELETE" });
+      await driveApi(token, `/files/${this._id}/permissions/${anyone.id}`, this._api({ method: "DELETE" }));
     }
   }
 
-  /** The CSV-export URL (publicly fetchable once shared). */
+  /** The CSV-export URL (publicly fetchable once shared). Includes the tab gid once the
+   *  manager has resolved it (so multi-tab spreadsheets export this tab, not the first). */
   get csvUrl(): string {
-    return `https://docs.google.com/spreadsheets/d/${this._id}/export?format=csv`;
+    const gid = this._gidCache.get(`${this._id}::${this._tab}`);
+    return `https://docs.google.com/spreadsheets/d/${this._id}/export?format=csv` +
+      (gid !== undefined ? `&gid=${gid}` : "");
   }
 }

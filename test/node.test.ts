@@ -34,6 +34,8 @@ test("loopbackAuth reads a BOM-prefixed client_secret without crashing", async (
   writeFileSync(tok, JSON.stringify({ refresh_token: "r" }));
   const creds = await loopbackAuth({ clientSecretPath: secret, tokenPath: tok });
   assert.equal(typeof creds.getToken, "function"); // constructed — the BOM was stripped
+  assert.equal(typeof creds.invalidate, "function");
+  creds.invalidate?.();
 });
 
 test("loopbackAuth maps an invalid client_secret.json to AuthError, not a raw SyntaxError", async (t) => {

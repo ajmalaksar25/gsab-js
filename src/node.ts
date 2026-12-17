@@ -1,6 +1,8 @@
-/** Node authentication — loopback OAuth via @google-cloud/local-auth (parity with the Python
- *  `gsab auth login`). Node-only; exported as the `gsab-js/node` subpath so the browser bundle
- *  never pulls in google-auth-library.
+/** Node authentication — loopback OAuth via the optional `@google-cloud/local-auth` /
+ *  `google-auth-library` pair (parity with the Python `gsab auth login`). Node-only;
+ *  exported as the `gsab-js/node` subpath so browser and Edge bundles never pull in Node
+ *  builtins. Server/Edge auth (`refreshTokenAuth`, `serviceAccountAuth`) is zero-dependency
+ *  and is re-exported here for convenience.
  *
  *  On your machine (opens a browser once, then reuses the cached token):
  *
@@ -10,21 +12,31 @@
  *      await db.insert({ id: 1, name: "Ada" });
  *
  *  On a server (Vercel / serverless / CI — no browser, no filesystem cache): print your
- *  credentials once with `deployEnv()`, set them as env vars, and use `refreshTokenAuth()`:
+ *  credentials once with `deployEnv()`, set `GSAB_CREDENTIALS` as an env var, and use
+ *  `refreshTokenAuth()`:
  *
  *      node --input-type=module -e "console.log(await (await import('gsab-js/node')).deployEnv())"
- *      // → { GSAB_CLIENT_ID, GSAB_CLIENT_SECRET, GSAB_REFRESH_TOKEN }
+ *      // → { GSAB_CREDENTIALS }
  *
  *      const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(schema); */
-import { authenticate } from "@google-cloud/local-auth";
-import { OAuth2Client } from "google-auth-library";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { packCredentials, refreshTokenAuth } from "./auth";
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 import { readToken, tokenScopesSatisfied, writeToken } from "./token-store";
+
+export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";
+export type {
+  GisAuthOptions,
+  GisTokenClient,
+  GisTokenResponse,
+  RefreshTokenOptions,
+  ServiceAccountAuthOptions,
+  ServiceAccountKey,
+} from "./auth";
 
 const DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
 /** DIY: read/write ALL of the user's sheets (broader, sensitive scope). */
@@ -72,10 +84,33 @@ function readInstalledClient(path: string): { client_id: string; client_secret: 
   return { client_id: c.client_id, client_secret: c.client_secret };
 }
 
+async function loadLoopbackDeps(): Promise<{
+  authenticate: typeof import("@google-cloud/local-auth").authenticate;
+  OAuth2Client: typeof import("google-auth-library").OAuth2Client;
+}> {
+  try {
+    const [localAuth, googleAuth] = await Promise.all([
+      import("@google-cloud/local-auth"),
+      import("google-auth-library"),
+    ]);
+    return { authenticate: localAuth.authenticate, OAuth2Client: googleAuth.OAuth2Client };
+  } catch (e) {
+    throw new AuthError(
+      "loopbackAuth() needs the optional dependencies `@google-cloud/local-auth` and " +
+        "`google-auth-library`. Install them (or install gsab-js without --omit=optional). " +
+        "Server and Edge runtimes don't need them — use zero-dependency refreshTokenAuth() " +
+        "or serviceAccountAuth() instead.",
+      { cause: e },
+    );
+  }
+}
+
 /** Sign in with Google via the loopback flow and return reusable `Credentials`.
  *
  *  Reuses the bundled OAuth client the Python CLI installed (so no Cloud project is needed)
- *  and caches the refresh token, so only the first call opens a browser. */
+ *  and caches the refresh token, so only the first call opens a browser. The Google auth
+ *  libraries are optional dependencies and are imported lazily only when this function is
+ *  called — browser and Edge users can install gsab-js with zero optional dependencies. */
 export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credentials> {
   const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
   const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
@@ -88,8 +123,9 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
     );
   }
   const { client_id, client_secret } = readInstalledClient(clientSecretPath);
+  const { authenticate, OAuth2Client } = await loadLoopbackDeps();
 
-  let client: OAuth2Client;
+  let client: import("google-auth-library").OAuth2Client;
   const cached = readToken(tokenPath);
   if (cached?.refresh_token && tokenScopesSatisfied(cached, scopes)) {
     client = new OAuth2Client({ clientId: client_id, clientSecret: client_secret });
@@ -97,7 +133,9 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
   } else {
     // A cached token with narrower scopes than requested can't satisfy this auth — re-consent.
     // local-auth bundles its own google-auth-library copy, so cast through unknown.
-    client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as OAuth2Client;
+    client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as import(
+      "google-auth-library"
+    ).OAuth2Client;
     if (client.credentials?.refresh_token) {
       writeToken(tokenPath, client.credentials as Record<string, unknown>);
     }
@@ -113,6 +151,11 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
   });
 
   return {
+    invalidate(): void {
+      // google-auth-library refreshes once access_token is absent or expiring.
+      client.credentials.access_token = null;
+      client.credentials.expiry_date = 0;
+    },
     async getToken(): Promise<string | null> {
       try {
         const { token } = await client.getAccessToken();
@@ -129,92 +172,10 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
   };
 }
 
-export interface RefreshTokenOptions {
-  /** Default: process.env.GSAB_CLIENT_ID */
-  clientId?: string;
-  /** Default: process.env.GSAB_CLIENT_SECRET */
-  clientSecret?: string;
-  /** Default: process.env.GSAB_REFRESH_TOKEN */
-  refreshToken?: string;
-  /** A single packed credential from `npx gsab-js env`. Default: process.env.GSAB_CREDENTIALS */
-  credentials?: string;
-}
-
-type PackedCredentials = { client_id: string; client_secret: string; refresh_token: string };
-
-function packCredentials(c: PackedCredentials): string {
-  return Buffer.from(JSON.stringify(c)).toString("base64url");
-}
-
-function unpackCredentials(blob: string): PackedCredentials {
-  try {
-    const c = JSON.parse(Buffer.from(blob.trim(), "base64url").toString("utf-8"));
-    if (c.client_id && c.client_secret && c.refresh_token) return c;
-  } catch {
-    /* fall through to the error below */
-  }
-  throw new AuthError(
-    "GSAB_CREDENTIALS is set but isn't a valid gsab credential value (it may be truncated or " +
-      "hand-edited). Re-run `npx gsab-js env` on your own machine and paste the fresh value.",
-  );
-}
-
-/** Credentials from a long-lived refresh token — for servers (Vercel, serverless, CI) where
- *  a browser sign-in isn't possible. Reads the single GSAB_CREDENTIALS env var (printed by
- *  `npx gsab-js env`), or the GSAB_CLIENT_ID / GSAB_CLIENT_SECRET / GSAB_REFRESH_TOKEN trio,
- *  unless values are passed explicitly. Synchronous — safe at module scope. */
-export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
-  let clientId = opts.clientId ?? process.env.GSAB_CLIENT_ID;
-  let clientSecret = opts.clientSecret ?? process.env.GSAB_CLIENT_SECRET;
-  let refreshToken = opts.refreshToken ?? process.env.GSAB_REFRESH_TOKEN;
-  const packed = opts.credentials ?? process.env.GSAB_CREDENTIALS;
-  // Never MIX the packed credential with split vars (a stale GSAB_CLIENT_ID paired with the
-  // packed secret fails in confusing ways). Explicit split options win; otherwise a complete
-  // packed credential is used whole, or the split trio is used whole.
-  const anyExplicitSplit = opts.clientId !== undefined || opts.clientSecret !== undefined || opts.refreshToken !== undefined;
-  if (packed && !anyExplicitSplit) {
-    const c = unpackCredentials(packed);
-    clientId = c.client_id;
-    clientSecret = c.client_secret;
-    refreshToken = c.refresh_token;
-  }
-  if (!clientId || !clientSecret || !refreshToken) {
-    const missing = [
-      !clientId && "GSAB_CLIENT_ID",
-      !clientSecret && "GSAB_CLIENT_SECRET",
-      !refreshToken && "GSAB_REFRESH_TOKEN",
-    ].filter(Boolean);
-    throw new AuthError(
-      missing.length < 3
-        ? `Almost configured — ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} ` +
-          "missing (the other credential vars are set). Re-run `npx gsab-js env --split` and " +
-          "set the full set, or use the single GSAB_CREDENTIALS value instead."
-        : "No deploy credentials found. Run `npx gsab-js env` on your own machine and set the " +
-          "printed GSAB_CREDENTIALS env var on your host (Vercel/CI). Local scripts don't " +
-          "need this — loopbackAuth() signs in by itself.",
-    );
-  }
-  const client = new OAuth2Client({ clientId, clientSecret });
-  client.setCredentials({ refresh_token: refreshToken });
-  return {
-    async getToken(): Promise<string | null> {
-      try {
-        const { token } = await client.getAccessToken();
-        return token ?? null;
-      } catch (e) {
-        throw new AuthError(
-          `Google sign-in expired or was revoked (${(e as Error).message}). Re-run ` +
-            "`npx gsab-js env` on your machine and update the host's credentials.",
-        );
-      }
-    },
-  };
-}
-
 /** Sign in locally (via {@link loopbackAuth}, cached after the first run) and return what a
  *  deployed server needs for {@link refreshTokenAuth}, keyed by env-var name. By default one
- *  value: `{ GSAB_CREDENTIALS }` — a single var to set on the host. Pass `{ split: true }`
- *  for the three-variable form. Treat the output as secrets. */
+ *  value: `{ GSAB_CREDENTIALS }` — a packed base64url JSON credential to set on the host.
+ *  Pass `{ split: true }` for the three-variable form. Treat the output as secrets. */
 export async function deployEnv(
   opts: LoopbackOptions & { split?: boolean } = {},
 ): Promise<Record<string, string>> {

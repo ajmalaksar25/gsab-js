@@ -140,3 +140,54 @@ test("an exhausted rate-limit 403 still maps to QuotaExceededError from its reas
     restore();
   }
 });
+
+test("idempotent GET invalidates and refreshes once after a 401", async () => {
+  let refreshed = false;
+  let invalidateCalls = 0;
+  const auth = {
+    invalidate() {
+      invalidateCalls += 1;
+      refreshed = true;
+    },
+    async getToken() {
+      return refreshed ? "FRESH" : "STALE";
+    },
+  };
+  let n = 0;
+  const { calls, restore } = installFetch(() => {
+    n += 1;
+    return n === 1 ? json({ error: { message: "expired" } }, 401) : json({ ok: true });
+  });
+  try {
+    assert.deepEqual(await sheetsApi("STALE", "/x", { auth, retries: 0 }), { ok: true });
+    assert.equal(calls.length, 2);
+    assert.equal(invalidateCalls, 1);
+    assert.equal((calls[0].init.headers as Record<string, string>).Authorization, "Bearer STALE");
+    assert.equal((calls[1].init.headers as Record<string, string>).Authorization, "Bearer FRESH");
+  } finally {
+    restore();
+  }
+});
+
+test("non-idempotent POST does not invalidate or retry after a 401", async () => {
+  let invalidateCalls = 0;
+  const auth = {
+    invalidate() {
+      invalidateCalls += 1;
+    },
+    async getToken() {
+      return "FRESH";
+    },
+  };
+  const { calls, restore } = installFetch(() => json({ error: { message: "expired" } }, 401));
+  try {
+    await assert.rejects(
+      () => sheetsApi("STALE", "/x", { method: "POST", body: {}, auth, retries: 4, baseDelay: 0 }),
+      /Not authenticated/,
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(invalidateCalls, 0);
+  } finally {
+    restore();
+  }
+});

@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { connect, createCache, defineSchema, Schema } from "../src/index.ts";
+import type { InferInsert, InferRow } from "../src/index.ts";
+import { useQuery, useSheet } from "../src/react.ts";
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+  ? true
+  : false;
+type Assert<T extends true> = T;
+
+const users = defineSchema({
+  name: "users",
+  fields: {
+    id: { type: "integer", primaryKey: true },
+    name: { type: "string", required: true },
+    plan: { type: "string", default: "free" },
+    age: { type: "integer" },
+    active: { type: "boolean" },
+    born: { type: "date" },
+    seenAt: { type: "datetime" },
+    meta: { type: "json" },
+  },
+});
+
+type UsersRow = InferRow<typeof users>;
+type UsersInsert = InferInsert<typeof users>;
+
+type _IdIsNumber = Assert<Equal<UsersRow["id"], number>>;
+type _NameIsString = Assert<Equal<UsersRow["name"], string>>;
+type _DefaultedPlanIsString = Assert<Equal<UsersRow["plan"], string>>;
+type _AgeIsNullableNumber = Assert<Equal<UsersRow["age"], number | null>>;
+type _ActiveIsNullableBoolean = Assert<Equal<UsersRow["active"], boolean | null>>;
+type _BornIsNullableString = Assert<Equal<UsersRow["born"], string | null>>;
+type _SeenAtIsNullableString = Assert<Equal<UsersRow["seenAt"], string | null>>;
+
+const db = connect("1abcDEF-_xyz").sheet(users);
+
+// Compile-time inference checks. This function is intentionally never called; `npm run check`
+// is the test harness for these types.
+async function compileTimeApiTypes() {
+  const rows = await db.read({ age: { $gte: 30 }, plan: "pro" });
+  const id: number = rows[0].id;
+  const name: string = rows[0].name;
+  const age: number | null = rows[0].age;
+  const active: boolean | null = rows[0].active;
+  void [id, name, age, active];
+
+  await db.read({ id: { $in: [1, 2], $ne: 3 } });
+  // @ts-expect-error schema-typed filters reject unknown fields
+  await db.read({ emial: "ada@example.com" });
+  // @ts-expect-error schema-typed operators reject the wrong value type
+  await db.read({ id: { $gt: "1" } });
+
+  await db.insert({ id: 1, name: "Ada" });
+  await db.insert({ id: 1, name: "Ada", age: null, meta: { nested: true } });
+  // @ts-expect-error id must be a number
+  await db.insert({ id: "1", name: "Ada" });
+  // @ts-expect-error required name cannot be omitted
+  await db.insert({ id: 1 });
+
+  await db.update({ id: 1 }, { plan: "pro", age: 36 });
+  // @ts-expect-error update data is schema-typed too
+  await db.update({ id: 1 }, { plan: 3 });
+
+  await db.upsert({ id: 1, name: "Ada" });
+  // @ts-expect-error upsert requires the same typed insert shape
+  await db.upsert({ id: "1", name: "Ada" });
+
+  for await (const change of db.watch()) {
+    const changedId: number = change.added[0]?.id ?? 0;
+    void changedId;
+  }
+
+  const cache = createCache(db);
+  const cachedId: number | undefined = cache.get(1)?.id;
+  const allIds: number[] = cache.all().map((r) => r.id);
+  void [cachedId, allIds];
+}
+
+function compileTimeReactTypes() {
+  const sheet = useSheet(db);
+  const id: number = sheet.rows[0]?.id ?? 0;
+  const cacheId: number | undefined = sheet.cache.get(1)?.id;
+  void [id, cacheId];
+
+  const query = useQuery<{ name: string; total: number }>(db, "SELECT B, D");
+  const total: number = query.rows[0]?.total ?? 0;
+  void total;
+}
+
+void compileTimeApiTypes;
+void compileTimeReactTypes;
+
+test("defineSchema returns a runtime Schema with the same fields and key metadata", () => {
+  assert.ok(users instanceof Schema);
+  assert.equal(users.name, "users");
+  assert.equal(users.primaryKey, "id");
+  assert.deepEqual(users.fieldNames, ["id", "name", "plan", "age", "active", "born", "seenAt", "meta"]);
+});
+
+test("plain Schema and schemaless sheet() remain Row-compatible", async () => {
+  const plain = new Schema({ name: "plain", fields: { id: { type: "integer" } } });
+  const plainDb = connect("1abcDEF-_xyz").sheet(plain);
+  const schemaless = connect("1abcDEF-_xyz").sheet();
+  // These are compile-time Row assignability checks; no network call is made.
+  const plainRows: Record<string, unknown>[] = [] as Awaited<ReturnType<typeof plainDb.read>>;
+  const schemalessRows: Record<string, unknown>[] = [] as Awaited<ReturnType<typeof schemaless.read>>;
+  assert.deepEqual(plainRows, []);
+  assert.deepEqual(schemalessRows, []);
+});
+
+test("InferInsert marks required key/name required but defaulted/optional fields omittable", () => {
+  const valid: UsersInsert = { id: 1, name: "Ada" };
+  assert.equal(valid.id, 1);
+  // @ts-expect-error missing required name is invalid
+  const invalid: UsersInsert = { id: 1 };
+  void invalid;
+});
+
+test("sheet<TRow>() remains available as an explicit typing escape hatch", () => {
+  type ManualRow = { id: number; name: string };
+  const manual = connect("1abcDEF-_xyz").sheet<ManualRow>({
+    name: "manual",
+    fields: { id: { type: "integer" }, name: { type: "string" } },
+  });
+  async function compileOnly() {
+    const rows = await manual.read();
+    const id: number = rows[0].id;
+    await manual.insert({ id: 1, name: "Ada" });
+    // @ts-expect-error explicit row typing rejects wrong insert fields
+    await manual.insert({ id: "1", name: "Ada" });
+    return id;
+  }
+  void compileOnly;
+  assert.equal(manual.schema?.name, "manual");
+});

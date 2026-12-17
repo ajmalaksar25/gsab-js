@@ -1,12 +1,16 @@
 import { ValidationError } from "./errors";
 import { SheetManager } from "./manager";
+import type { Row } from "./manager";
 import { normalizeSchema } from "./schema";
-import type { Schema, SchemaDef } from "./schema";
+import type { InferInsert, InferRow, Schema, SchemaDef } from "./schema";
 
 /** Supplies a Google OAuth access token, or null for an unauthenticated public read.
  *  Browser (GIS) and Node (loopback) auth both implement this single interface. */
 export interface Credentials {
   getToken(): Promise<string | null>;
+  /** Drop any cached access token so the next getToken() refreshes it. Optional for
+   *  stateless/public credentials; the REST layer uses it to retry once after a 401. */
+  invalidate?(): void;
 }
 
 export const PUBLIC: Credentials = { getToken: async () => null };
@@ -51,8 +55,13 @@ export class SheetConnection {
     return this.auth.getToken();
   }
 
-  /** Bind a tab (optionally typed by a schema) and return a SheetManager. */
-  sheet(schema?: Schema | SchemaDef): SheetManager {
+  /** Bind a tab (optionally typed by a schema) and return a SheetManager. A schema
+   *  created with defineSchema() carries its row type through reads and writes. */
+  sheet<S extends Schema<any, any>>(schema: S): SheetManager<InferRow<S>, InferInsert<S>>;
+  sheet<TRow extends Row = Row, TInsert extends Row = TRow>(
+    schema?: Schema<any, any> | SchemaDef,
+  ): SheetManager<TRow, TInsert>;
+  sheet(schema?: Schema | SchemaDef): SheetManager<any, any> {
     return new SheetManager(this, schema ? normalizeSchema(schema) : undefined);
   }
 }

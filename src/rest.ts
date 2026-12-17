@@ -4,6 +4,7 @@
  *  and in Node (with a loopback token). Transient failures retry with backoff; other failures
  *  map to the GSAB error hierarchy. Non-idempotent POSTs are NEVER retried automatically —
  *  a retried append or batchUpdate could apply the write twice. */
+import type { Credentials } from "./connection";
 import { AuthError, ConnectionError, errorForStatus, RETRYABLE_STATUSES } from "./errors";
 import { backoffDelay, drainBody, retryAfterMs, sleep } from "./util";
 
@@ -20,6 +21,8 @@ export interface ApiOptions {
   retries?: number;
   baseDelay?: number;
   timeout?: number;
+  /** Token provider used for a one-time invalidate-and-refresh retry after a 401. */
+  auth?: Credentials;
 }
 
 /** Pull the human-readable message out of a Google JSON error body ({error:{message}}). */
@@ -46,17 +49,19 @@ function isRateLimitError(text: string): boolean {
   return low.includes("ratelimitexceeded") || low.includes("userratelimitexceeded");
 }
 
-async function apiFetch(url: string, token: string, opts: ApiOptions = {}): Promise<any> {
-  const { method = "GET", body, retries = 4, baseDelay = 500, timeout = 30000 } = opts;
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const init: RequestInit = {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  };
+async function apiFetch(url: string, initialToken: string, opts: ApiOptions = {}): Promise<any> {
+  const { method = "GET", body, retries = 4, baseDelay = 500, timeout = 30000, auth } = opts;
+  let token = initialToken;
   const canRetry = RETRYABLE_METHODS.has(method.toUpperCase());
+  let refreshedUnauthorized = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const init: RequestInit = {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    };
     let resp: Response;
     try {
       resp = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout) });
@@ -69,6 +74,27 @@ async function apiFetch(url: string, token: string, opts: ApiOptions = {}): Prom
         `Network error calling Google (${(e as Error).message}). Check your connection and try again.`,
         { cause: e },
       );
+    }
+    // A cached access token can expire or be revoked between getToken() and the API call.
+    // For idempotent methods only, invalidate it and retry once with a fresh token. (Even
+    // though a 401 normally means no write happened, non-idempotent writes deliberately get
+    // no automatic retry — same conservative rule as transient failures.)
+    if (
+      resp.status === 401 &&
+      canRetry &&
+      !refreshedUnauthorized &&
+      auth?.invalidate &&
+      auth !== undefined
+    ) {
+      refreshedUnauthorized = true;
+      auth.invalidate();
+      const fresh = await auth.getToken();
+      if (fresh && fresh !== token) {
+        await drainBody(resp);
+        token = fresh;
+        attempt -= 1; // the unauthorized attempt does not consume the transient-retry budget
+        continue;
+      }
     }
     if (resp.status >= 400) {
       let text: string | undefined;

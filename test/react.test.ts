@@ -12,7 +12,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
 import { createCache } from "../src/cache.ts";
-import { useSheet } from "../src/react.ts";
+import { useQuery, useSheet } from "../src/react.ts";
 import type { UseSheetResult } from "../src/react.ts";
 
 /** Same fake as cache.test.ts: mutate `m.rows`, then refresh() to drive a deterministic diff. */
@@ -281,5 +281,115 @@ test("StrictMode ignores a stale initial-load rejection and still surfaces the r
   await flush();
   assert.match(String(hook.current.error), /late failure/);
   assert.equal(hook.current.loading, false);
+  hook.unmount();
+});
+
+test("useSheet({ enabled: false }) skips fetching, polling, and manual refresh", async () => {
+  let reads = 0;
+  const m = fakeManager([{ id: 1 }]);
+  const base = m.read.bind(m);
+  m.read = async () => {
+    reads += 1;
+    return base();
+  };
+  const hook = renderHook<UseSheetResult>(() =>
+    useSheet(m, { key: "id", interval: 1, enabled: false, initialData: [{ id: 99 }] }),
+  );
+  await flush();
+  assert.equal(reads, 0);
+  assert.equal(hook.current.loading, false); // deliberately disabled is not "loading"
+  assert.deepEqual(hook.current.rows, [{ id: 99 }]);
+  assert.equal(hook.current.cache.running, false);
+  await act(async () => hook.current.refresh());
+  assert.equal(reads, 0);
+  hook.unmount();
+});
+
+test("useQuery runs gviz SQL, exposes rows, and refresh() re-runs it", async () => {
+  const m = {
+    rows: [{ name: "Ada", total: 2 }],
+    calls: 0,
+    sqls: [] as string[],
+    async query(sql: string) {
+      this.calls += 1;
+      this.sqls.push(sql);
+      return this.rows;
+    },
+  } as any;
+  const hook = renderHook(() => useQuery<{ name: string; total: number }>(m, "SELECT B, D", { interval: 60_000 }));
+  assert.equal(hook.current.loading, true);
+  await flush();
+  assert.equal(hook.current.loading, false);
+  assert.deepEqual(hook.current.rows, [{ name: "Ada", total: 2 }]);
+  assert.deepEqual(m.sqls, ["SELECT B, D"]);
+
+  m.rows = [{ name: "Grace", total: 3 }];
+  await act(async () => hook.current.refresh());
+  assert.deepEqual(hook.current.rows, [{ name: "Grace", total: 3 }]);
+  assert.equal(m.calls, 2);
+  hook.unmount();
+});
+
+test("useQuery polls reactively on its interval and stops on unmount", async () => {
+  const m = {
+    calls: 0,
+    async query() {
+      this.calls += 1;
+      return [{ n: this.calls }];
+    },
+  } as any;
+  const hook = renderHook(() => useQuery(m, "SELECT A", { interval: 5 }));
+  await flush();
+  assert.equal(m.calls, 1);
+  await act(async () => new Promise((r) => setTimeout(r, 22)));
+  const beforeUnmount = m.calls;
+  assert.ok(beforeUnmount > 1, `expected polling, got ${beforeUnmount} call(s)`);
+  assert.deepEqual(hook.current.rows, [{ n: beforeUnmount }]);
+  hook.unmount();
+  await act(async () => new Promise((r) => setTimeout(r, 15)));
+  assert.equal(m.calls, beforeUnmount); // interval was cleaned up
+});
+
+test("useQuery surfaces errors, keeps prior rows, and recovers on refresh", async () => {
+  let fail = false;
+  const m = {
+    async query() {
+      if (fail) throw new Error("query failed");
+      return [{ n: 1 }];
+    },
+  } as any;
+  const hook = renderHook(() => useQuery(m, "SELECT A", { interval: 60_000 }));
+  await flush();
+  assert.deepEqual(hook.current.rows, [{ n: 1 }]);
+
+  fail = true;
+  await act(async () => hook.current.refresh());
+  assert.match(String(hook.current.error), /query failed/);
+  assert.deepEqual(hook.current.rows, [{ n: 1 }]);
+
+  fail = false;
+  await act(async () => hook.current.refresh());
+  assert.equal(hook.current.error, undefined);
+  assert.deepEqual(hook.current.rows, [{ n: 1 }]);
+  hook.unmount();
+});
+
+test("useQuery({ enabled: false }) skips fetching", async () => {
+  let calls = 0;
+  const m = {
+    async query() {
+      calls += 1;
+      return [{ n: 1 }];
+    },
+  } as any;
+  const hook = renderHook(() =>
+    useQuery(m, "SELECT A", { enabled: false, initialData: [{ n: 99 }] as any, interval: 1 }),
+  );
+  await flush();
+  assert.equal(calls, 0);
+  assert.equal(hook.current.loading, false);
+  assert.deepEqual(hook.current.rows, [{ n: 99 }]);
+  await act(async () => hook.current.refresh());
+  assert.equal(calls, 0);
   hook.unmount();
 });
