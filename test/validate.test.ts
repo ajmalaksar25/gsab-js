@@ -21,27 +21,27 @@ test("applyDefaults fills missing fields with their default", () => {
 });
 
 test("required fields are enforced (unless a default exists or partial)", () => {
-  assert.throws(() => validateRecord(schema, { id: 1 }), ValidationError); // name missing
-  validateRecord(schema, { id: 1, name: "Ada" }); // plan has a default -> ok
-  validateRecord(schema, { plan: "pro" }, true); // partial update -> ok
+  assert.throws(() => validateRecord(schema, { id: 1 }), ValidationError);
+  validateRecord(schema, { id: 1, name: "Ada" });
+  validateRecord(schema, { plan: "pro" }, true);
 });
 
 test("numeric and string constraints are enforced", () => {
-  assert.throws(() => validateRecord(schema, { id: 0, name: "Ada" }), ValidationError); // minValue
-  assert.throws(() => validateRecord(schema, { id: 1, name: "A" }), ValidationError); // minLength
-  assert.throws(() => validateRecord(schema, { id: 1, name: "x".repeat(11) }), ValidationError); // maxLength
+  assert.throws(() => validateRecord(schema, { id: 0, name: "Ada" }), ValidationError);
+  assert.throws(() => validateRecord(schema, { id: 1, name: "A" }), ValidationError);
+  assert.throws(() => validateRecord(schema, { id: 1, name: "x".repeat(11) }), ValidationError);
   assert.throws(
     () => validateRecord(schema, { id: 1, name: "Ada", email: "nope" }),
     ValidationError,
-  ); // pattern
-  validateRecord(schema, { id: 1, name: "Ada", email: "a@b.co" }); // ok
+  );
+  validateRecord(schema, { id: 1, name: "Ada", email: "a@b.co" });
 });
 
 test("partial updates distinguish omission from explicitly clearing required/primaryKey fields", () => {
-  validateRecord(schema, {}, true); // omitted fields keep their value
+  validateRecord(schema, {}, true);
   assert.throws(() => validateRecord(schema, { id: null }, true), /cannot be cleared/);
   assert.throws(() => validateRecord(schema, { name: "" }, true), /cannot be cleared/);
-  validateRecord(schema, { email: null }, true); // optional fields may still be cleared
+  validateRecord(schema, { email: null }, true);
 });
 
 test("integer/float reject non-finite, fractional, boolean, array and empty-string values", () => {
@@ -112,7 +112,7 @@ test("date validation rejects impossible or trailing-garbage dates", () => {
   for (const bad of ["2024-02-30", "2024-13-01", "2024-02-03junk"]) {
     assert.throws(() => validateRecord(dates, { d: bad }, true), ValidationError, bad);
   }
-  validateRecord(dates, { d: "2024-02-29" }, true); // 2024 is a leap year
+  validateRecord(dates, { d: "2024-02-29" }, true);
   assert.throws(() => validateRecord(dates, { d: "2023-02-29" }, true), ValidationError);
   assert.throws(() => validateRecord(dates, { dt: "2024-02-03T25:00:00Z" }, true), ValidationError);
   validateRecord(dates, { dt: "2024-02-03T23:59:59Z" }, true);

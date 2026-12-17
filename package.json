@@ -95,11 +95,10 @@
     }
   },
   "devDependencies": {
-    "@types/jsdom": "^27.0.0",
     "@types/node": "^26.1.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.3",
-    "jsdom": "^26.1.0",
+    "happy-dom": "^21.0.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tsdown": "^0.6.10",

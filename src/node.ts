@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { packCredentials, refreshTokenAuth } from "./auth";
+import { packCredentials } from "./auth";
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 import { readToken, tokenScopesSatisfied, writeToken } from "./token-store";

@@ -161,7 +161,7 @@ export class SheetCache<TRow extends Row = Row> {
   /** Load the initial snapshot, then poll in the background; concurrent calls share one load. */
   start(): Promise<this> {
     if (this.startPromise) return this.startPromise;
-    if (this.controller) return Promise.resolve(this); // already polling — idempotent
+    if (this.controller) return Promise.resolve(this);
     const controller = new AbortController();
     this.controller = controller;
     let promise!: Promise<this>;
@@ -195,7 +195,10 @@ export class SheetCache<TRow extends Row = Row> {
     this._loaded = true;
     this.pollFailures = 0;
     this._emit("ready", this.all());
-    this.task = this._loop(controller.signal);
+    const task = this._loop(controller.signal).finally(() => {
+      if (this.task === task) this.task = undefined;
+    });
+    this.task = task;
     return this;
   }
 

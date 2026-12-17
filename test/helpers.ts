@@ -38,6 +38,18 @@ export async function withFetch<T>(
   }
 }
 
+export function appendCalls(calls: Call[]): Call[] {
+  return calls.filter((c) => c.url.includes(":append"));
+}
+
+export function cellBatches(calls: Call[]): Call[] {
+  return calls.filter((c) => c.url.endsWith("/values:batchUpdate"));
+}
+
+export function hasCellWrite(calls: Call[]): boolean {
+  return calls.some((c) => c.url.includes(":append") || c.url.endsWith("/values:batchUpdate"));
+}
+
 export function gvizPayload(headers: string[], rows: unknown[][]): string {
   return `google.visualization.Query.setResponse(${JSON.stringify({
     table: {

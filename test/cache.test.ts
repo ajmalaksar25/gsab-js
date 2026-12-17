@@ -1,13 +1,57 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 
 import { createCache } from "../src/cache.ts";
 import { fakeManager } from "./helpers.ts";
 
+const caches: Array<{ stop(): void }> = [];
+afterEach(() => {
+  while (caches.length) caches.pop()!.stop();
+});
+
+function track<T extends { stop(): void }>(cache: T): T {
+  caches.push(cache);
+  return cache;
+}
+
 const make = (rows: any[], opts: Record<string, unknown> = {}) => {
   const manager = fakeManager(rows);
-  return { manager, cache: createCache(manager, { key: "id", interval: 10_000, ...opts }) };
+  return { manager, cache: track(createCache(manager, { key: "id", interval: 10_000, ...opts })) };
 };
+
+function countReads(manager: { read(): Promise<any> }) {
+  let reads = 0;
+  const base = manager.read.bind(manager);
+  manager.read = async () => (reads++, base());
+  return {
+    get count() {
+      return reads;
+    },
+    reset() {
+      reads = 0;
+    },
+  };
+}
+
+function deferredManager(resultFor: (readIndex: number) => any[]) {
+  const releases: Array<() => void> = [];
+  let reads = 0;
+  const manager = {
+    schema: { primaryKey: "id" },
+    async read() {
+      const i = reads++;
+      await new Promise<void>((r) => releases.push(r));
+      return resultFor(i);
+    },
+  } as any;
+  return {
+    manager,
+    releases,
+    get reads() {
+      return reads;
+    },
+  };
+}
 
 test("start loads the initial snapshot and fires ready without per-row insert spam", async () => {
   const { cache } = make([{ id: 1, name: "Ada" }, { id: 2, name: "Linus" }]);
@@ -20,7 +64,6 @@ test("start loads the initial snapshot and fires ready without per-row insert sp
   assert.deepEqual(readyRows!.map((r) => r.id).sort(), [1, 2]);
   assert.deepEqual(cache.get(1), { id: 1, name: "Ada" });
   assert.equal(inserts, 0);
-  cache.stop();
 });
 
 test("refresh diffs and emits insert/update/delete plus a change batch", async () => {
@@ -42,7 +85,6 @@ test("refresh diffs and emits insert/update/delete plus a change batch", async (
     removed: [{ id: 2, name: "Linus" }],
   }]);
   assert.deepEqual(cache.all().map((r) => r.id).sort(), [1, 3]);
-  cache.stop();
 });
 
 test("unsubscribe stops delivery while duplicate registrations remain independent", async () => {
@@ -65,7 +107,6 @@ test("unsubscribe stops delivery while duplicate registrations remain independen
   manager.rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
   await cache.refresh();
   assert.equal(count, 2);
-  cache.stop();
 });
 
 test("sync fires after every successful refresh but not after a failure", async () => {
@@ -85,7 +126,6 @@ test("sync fires after every successful refresh but not after a failure", async 
   };
   await assert.rejects(() => cache.refresh());
   assert.equal(syncs.length, 3);
-  cache.stop();
 });
 
 test("a failed start cleans up so a later start retries", async () => {
@@ -101,47 +141,33 @@ test("a failed start cleans up so a later start retries", async () => {
   await cache.start();
   assert.equal(cache.running, true);
   assert.equal(cache.size, 1);
-  cache.stop();
 });
 
 test("stop during a pending start supersedes it without snapshot rollback or duplicate ready", async () => {
-  const release: Array<() => void> = [];
   const results = [[{ id: 99, stale: true }], [{ id: 1 }]];
-  let call = 0;
-  const manager = {
-    schema: { primaryKey: "id" },
-    async read() {
-      const i = call++;
-      await new Promise<void>((r) => release.push(r));
-      return results[i];
-    },
-  } as any;
-  const cache = createCache(manager, { key: "id", interval: 10_000 });
+  const pending = deferredManager((i) => results[i]);
+  const cache = track(createCache(pending.manager, { key: "id", interval: 10_000 }));
   let readies = 0;
   cache.on("ready", () => readies++);
   const first = cache.start();
   cache.stop();
   const second = cache.start();
-  release[1]!();
+  pending.releases[1]!();
   await second;
-  release[0]!();
+  pending.releases[0]!();
   await first;
   assert.deepEqual(cache.all(), [{ id: 1 }]);
   assert.equal(readies, 1);
   assert.equal(cache.running, true);
-  cache.stop();
 });
 
 test("overlapping refresh calls share one read", async () => {
   const { manager, cache } = make([{ id: 1 }]);
-  let reads = 0;
-  const base = manager.read.bind(manager);
-  manager.read = async () => (reads++, base());
+  const reads = countReads(manager);
   await cache.start();
-  reads = 0;
+  reads.reset();
   await Promise.all([cache.refresh(), cache.refresh(), cache.refresh()]);
-  assert.equal(reads, 1);
-  cache.stop();
+  assert.equal(reads.count, 1);
 });
 
 test("loaded flips on the first snapshot and survives stop", async () => {
@@ -164,7 +190,6 @@ test("a throwing listener does not break the loop or other listeners", async () 
   manager.rows = [{ id: 1 }, { id: 2 }];
   await cache.refresh();
   assert.equal(ok, 1);
-  cache.stop();
 });
 
 test("listeners observe the already-committed snapshot", async () => {
@@ -183,21 +208,11 @@ test("listeners observe the already-committed snapshot", async () => {
   manager.rows = [];
   await cache.refresh();
   assert.deepEqual(seen.at(-1), ["delete", 0]);
-  cache.stop();
 });
 
 test("concurrent start calls share one initial load and resolve after it", async () => {
-  let reads = 0;
-  let release!: () => void;
-  const manager = {
-    schema: { primaryKey: "id" },
-    async read() {
-      reads++;
-      await new Promise<void>((r) => (release = r));
-      return [{ id: 1 }];
-    },
-  } as any;
-  const cache = createCache(manager, { key: "id", interval: 10_000 });
+  const pending = deferredManager(() => [{ id: 1 }]);
+  const cache = track(createCache(pending.manager, { key: "id", interval: 10_000 }));
   const a = cache.start();
   const b = cache.start();
   assert.equal(a, b);
@@ -205,38 +220,27 @@ test("concurrent start calls share one initial load and resolve after it", async
   void a.then(() => (settled = true));
   await new Promise((r) => setImmediate(r));
   assert.equal(settled, false);
-  release();
+  pending.releases[0]!();
   await Promise.all([a, b]);
-  assert.equal(reads, 1);
+  assert.equal(pending.reads, 1);
   assert.equal(cache.size, 1);
-  cache.stop();
 });
 
 test("start coordinates with an in-flight refresh instead of racing it", async () => {
-  const releases: Array<() => void> = [];
-  let reads = 0;
-  const manager = {
-    schema: { primaryKey: "id" },
-    async read() {
-      const i = reads++;
-      await new Promise<void>((r) => releases.push(r));
-      return [{ id: i + 1 }];
-    },
-  } as any;
-  const cache = createCache(manager, { key: "id", interval: 10_000 });
+  const pending = deferredManager((i) => [{ id: i + 1 }]);
+  const cache = track(createCache(pending.manager, { key: "id", interval: 10_000 }));
   const refreshing = cache.refresh();
   const starting = cache.start();
   let started = false;
   void starting.then(() => (started = true));
-  releases[0]!();
+  pending.releases[0]!();
   await refreshing;
   await new Promise((r) => setImmediate(r));
   assert.equal(started, false);
-  assert.equal(reads, 2);
-  releases[1]!();
+  assert.equal(pending.reads, 2);
+  pending.releases[1]!();
   await starting;
   assert.deepEqual(cache.all(), [{ id: 2 }]);
-  cache.stop();
 });
 
 test("stop prevents an in-flight refresh from writing state or emitting post-stop events", async () => {
@@ -267,28 +271,26 @@ test("poll backoff is exponential and capped", () => {
 });
 
 test("polling pauses while hidden and resumes on visibilitychange", async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html>");
+  const { Window } = await import("happy-dom");
+  const domWindow = new Window();
   const oldDocument = (globalThis as any).document;
   let visible = false;
-  Object.defineProperty(globalThis, "document", { value: dom.window.document, configurable: true });
+  Object.defineProperty(globalThis, "document", { value: domWindow.document, configurable: true });
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (visible ? "visible" : "hidden") });
   const { manager, cache } = make([{ id: 1 }], { interval: 1 });
-  let reads = 0;
-  const base = manager.read.bind(manager);
-  manager.read = async () => (reads++, base());
+  const reads = countReads(manager);
   try {
     await cache.start();
-    assert.equal(reads, 1);
+    assert.equal(reads.count, 1);
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(reads, 1);
+    assert.equal(reads.count, 1);
     visible = true;
-    document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    document.dispatchEvent(new domWindow.Event("visibilitychange") as unknown as Event);
     await new Promise((r) => setTimeout(r, 10));
-    assert.ok(reads > 1, `expected polling to resume, got ${reads} reads`);
+    assert.ok(reads.count > 1, `expected polling to resume, got ${reads.count} reads`);
   } finally {
     cache.stop();
-    dom.window.close();
+    domWindow.close();
     if (oldDocument === undefined) delete (globalThis as any).document;
     else Object.defineProperty(globalThis, "document", { value: oldDocument, configurable: true });
   }
@@ -296,13 +298,10 @@ test("polling pauses while hidden and resumes on visibilitychange", async () => 
 
 test("start after a successful start is a no-op and does not spawn a second poll loop", async () => {
   const { manager, cache } = make([{ id: 1 }]);
-  let reads = 0;
-  const base = manager.read.bind(manager);
-  manager.read = async () => (reads++, base());
+  const reads = countReads(manager);
   await cache.start();
   const task = (cache as any).task;
   await cache.start();
   assert.equal((cache as any).task, task);
-  assert.equal(reads, 1);
-  cache.stop();
+  assert.equal(reads.count, 1);
 });

@@ -93,7 +93,7 @@ export type InferRow<S> = S extends Schema<infer TRow, infer _TInsert> ? TRow : 
 /** The accepted insert/update row type carried by a Schema returned from defineSchema(). */
 export type InferInsert<S> = S extends Schema<infer _TRow, infer TInsert> ? TInsert : Record<string, unknown>;
 
-export class Schema<TRow extends Record<string, unknown> = Record<string, unknown>, TInsert extends Record<string, unknown> = TRow> {
+export class Schema<TRow extends Record<string, unknown> = Record<string, unknown>, _TInsert extends Record<string, unknown> = TRow> {
   name: string;
   fields: Record<string, FieldDef>;
   fieldNames: string[];

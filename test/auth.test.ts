@@ -18,6 +18,18 @@ function installFetch(handler: (url: string, init: RequestInit) => Promise<Respo
   return { calls, restore: () => (globalThis.fetch = orig) };
 }
 
+async function withAuthFetch<T>(
+  handler: (url: string, init: RequestInit) => Promise<Response> | Response,
+  fn: (calls: { url: string; init: RequestInit; body: string }[]) => Promise<T> | T,
+): Promise<T> {
+  const mock = installFetch(handler);
+  try {
+    return await fn(mock.calls);
+  } finally {
+    mock.restore();
+  }
+}
+
 function tokenJson(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -27,76 +39,73 @@ function tokenJson(body: unknown, status = 200) {
 
 test("refreshTokenAuth exchanges over Web fetch, caches, single-flights, and invalidates", async () => {
   let n = 0;
-  const { calls, restore } = installFetch(() => tokenJson({ access_token: `access-${++n}`, expires_in: 3600 }));
-  try {
-    const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
-    const [a, b] = await Promise.all([auth.getToken(), auth.getToken()]);
-    assert.equal(a, "access-1");
-    assert.equal(b, "access-1");
-    assert.equal(calls.length, 1); // concurrent refreshes are coalesced
-    assert.equal(calls[0].url, "https://oauth2.googleapis.com/token");
-    assert.equal(calls[0].init.method, "POST");
-    const params = new URLSearchParams(calls[0].body);
-    assert.equal(params.get("client_id"), "cid");
-    assert.equal(params.get("client_secret"), "sec");
-    assert.equal(params.get("refresh_token"), "ref");
-    assert.equal(params.get("grant_type"), "refresh_token");
+  await withAuthFetch(
+    () => tokenJson({ access_token: `access-${++n}`, expires_in: 3600 }),
+    async (calls) => {
+      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      const [a, b] = await Promise.all([auth.getToken(), auth.getToken()]);
+      assert.equal(a, "access-1");
+      assert.equal(b, "access-1");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "https://oauth2.googleapis.com/token");
+      assert.equal(calls[0].init.method, "POST");
+      const params = new URLSearchParams(calls[0].body);
+      assert.equal(params.get("client_id"), "cid");
+      assert.equal(params.get("client_secret"), "sec");
+      assert.equal(params.get("refresh_token"), "ref");
+      assert.equal(params.get("grant_type"), "refresh_token");
 
-    assert.equal(await auth.getToken(), "access-1"); // cached, still one request
-    assert.equal(calls.length, 1);
-    auth.invalidate!();
-    assert.equal(await auth.getToken(), "access-2");
-    assert.equal(calls.length, 2);
-  } finally {
-    restore();
-  }
+      assert.equal(await auth.getToken(), "access-1");
+      assert.equal(calls.length, 1);
+      auth.invalidate!();
+      assert.equal(await auth.getToken(), "access-2");
+      assert.equal(calls.length, 2);
+    },
+  );
 });
 
 test("refreshTokenAuth treats tokens inside the 60s expiry margin as expired", async () => {
   let n = 0;
-  const { calls, restore } = installFetch(() => tokenJson({ access_token: `short-${++n}`, expires_in: 30 }));
-  try {
-    const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
-    assert.equal(await auth.getToken(), "short-1");
-    assert.equal(await auth.getToken(), "short-2"); // 30s < 60s margin: not reusable
-    assert.equal(calls.length, 2);
-  } finally {
-    restore();
-  }
+  await withAuthFetch(
+    () => tokenJson({ access_token: `short-${++n}`, expires_in: 30 }),
+    async (calls) => {
+      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      assert.equal(await auth.getToken(), "short-1");
+      assert.equal(await auth.getToken(), "short-2"); // 30s < 60s margin: not reusable
+      assert.equal(calls.length, 2);
+    },
+  );
 });
 
 test("refreshTokenAuth accepts packed credentials without Node Buffer or google-auth-library", async () => {
   const packed = Buffer.from(
     JSON.stringify({ client_id: "packed-id", client_secret: "packed-secret", refresh_token: "packed-ref" }),
   ).toString("base64url");
-  const { calls, restore } = installFetch(() => tokenJson({ access_token: "tok", expires_in: 3600 }));
-  try {
-    const auth = refreshTokenAuth({ credentials: packed });
-    assert.equal(await auth.getToken(), "tok");
-    const params = new URLSearchParams(calls[0].body);
-    assert.equal(params.get("client_id"), "packed-id");
-    assert.equal(params.get("client_secret"), "packed-secret");
-    assert.equal(params.get("refresh_token"), "packed-ref");
-  } finally {
-    restore();
-  }
+  await withAuthFetch(
+    () => tokenJson({ access_token: "tok", expires_in: 3600 }),
+    async (calls) => {
+      const auth = refreshTokenAuth({ credentials: packed });
+      assert.equal(await auth.getToken(), "tok");
+      const params = new URLSearchParams(calls[0].body);
+      assert.equal(params.get("client_id"), "packed-id");
+      assert.equal(params.get("client_secret"), "packed-secret");
+      assert.equal(params.get("refresh_token"), "packed-ref");
+    },
+  );
 });
 
 test("refreshTokenAuth maps token endpoint failures to AuthError", async () => {
-  const { restore } = installFetch(() =>
-    tokenJson({ error: "invalid_grant", error_description: "Token has been revoked" }, 400),
+  await withAuthFetch(
+    () => tokenJson({ error: "invalid_grant", error_description: "Token has been revoked" }, 400),
+    async () => {
+      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      await assert.rejects(
+        () => auth.getToken(),
+        (e: unknown) => e instanceof AuthError && /Token has been revoked/.test((e as Error).message),
+      );
+    },
   );
-  try {
-    const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
-    await assert.rejects(
-      () => auth.getToken(),
-      (e: unknown) => e instanceof AuthError && /Token has been revoked/.test((e as Error).message),
-    );
-  } finally {
-    restore();
-  }
 });
-
 async function rsaPemKeyPair() {
   const pair = await subtle.generateKey(
     {
@@ -119,71 +128,71 @@ async function rsaPemKeyPair() {
 test("serviceAccountAuth signs a valid RS256 JWT with Web Crypto and exchanges it", async () => {
   const { pair, pem } = await rsaPemKeyPair();
   let n = 0;
-  const { calls, restore } = installFetch(() => tokenJson({ access_token: `sa-${++n}`, expires_in: 3600 }));
-  try {
-    const auth = serviceAccountAuth({
-      key: JSON.stringify({
-        client_email: "svc@example.iam.gserviceaccount.com",
-        private_key: pem,
-      }),
-      scopes: ["scope-one", "scope-two"],
-    });
-    const [a, b] = await Promise.all([auth.getToken(), auth.getToken()]);
-    assert.equal(a, "sa-1");
-    assert.equal(b, "sa-1");
-    assert.equal(calls.length, 1); // concurrent service-account refreshes share one exchange
+  await withAuthFetch(
+    () => tokenJson({ access_token: `sa-${++n}`, expires_in: 3600 }),
+    async (calls) => {
+      const auth = serviceAccountAuth({
+        key: JSON.stringify({
+          client_email: "svc@example.iam.gserviceaccount.com",
+          private_key: pem,
+        }),
+        scopes: ["scope-one", "scope-two"],
+      });
+      const [a, b] = await Promise.all([auth.getToken(), auth.getToken()]);
+      assert.equal(a, "sa-1");
+      assert.equal(b, "sa-1");
+      assert.equal(calls.length, 1);
 
-    const params = new URLSearchParams(calls[0].body);
-    assert.equal(params.get("grant_type"), "urn:ietf:params:oauth:grant-type-jwt-bearer");
-    const assertion = params.get("assertion")!;
-    const [header64, claims64, signature64] = assertion.split(".");
-    assert.deepEqual(JSON.parse(Buffer.from(header64, "base64url").toString()), {
-      alg: "RS256",
-      typ: "JWT",
-    });
-    const claims = JSON.parse(Buffer.from(claims64, "base64url").toString());
-    assert.equal(claims.iss, "svc@example.iam.gserviceaccount.com");
-    assert.equal(claims.scope, "scope-one scope-two");
-    assert.equal(claims.aud, "https://oauth2.googleapis.com/token");
-    assert.equal(claims.exp - claims.iat, 3600);
-    const verified = await subtle.verify(
-      "RSASSA-PKCS1-v1_5",
-      pair.publicKey,
-      Buffer.from(signature64, "base64url"),
-      new TextEncoder().encode(`${header64}.${claims64}`),
-    );
-    assert.equal(verified, true);
+      const params = new URLSearchParams(calls[0].body);
+      assert.equal(params.get("grant_type"), "urn:ietf:params:oauth:grant-type-jwt-bearer");
+      const assertion = params.get("assertion")!;
+      const [header64, claims64, signature64] = assertion.split(".");
+      assert.deepEqual(JSON.parse(Buffer.from(header64, "base64url").toString()), {
+        alg: "RS256",
+        typ: "JWT",
+      });
+      const claims = JSON.parse(Buffer.from(claims64, "base64url").toString());
+      assert.equal(claims.iss, "svc@example.iam.gserviceaccount.com");
+      assert.equal(claims.scope, "scope-one scope-two");
+      assert.equal(claims.aud, "https://oauth2.googleapis.com/token");
+      assert.equal(claims.exp - claims.iat, 3600);
+      const verified = await subtle.verify(
+        "RSASSA-PKCS1-v1_5",
+        pair.publicKey,
+        Buffer.from(signature64, "base64url"),
+        new TextEncoder().encode(`${header64}.${claims64}`),
+      );
+      assert.equal(verified, true);
 
-    assert.equal(await auth.getToken(), "sa-1"); // cached
-    assert.equal(calls.length, 1);
-    auth.invalidate!();
-    assert.equal(await auth.getToken(), "sa-2");
-    assert.equal(calls.length, 2);
-  } finally {
-    restore();
-  }
+      assert.equal(await auth.getToken(), "sa-1");
+      assert.equal(calls.length, 1);
+      auth.invalidate!();
+      assert.equal(await auth.getToken(), "sa-2");
+      assert.equal(calls.length, 2);
+    },
+  );
 });
 
 test("serviceAccountAuth accepts a key object and uses its token_uri", async () => {
   const { pem } = await rsaPemKeyPair();
-  const { calls, restore } = installFetch(() => tokenJson({ access_token: "tok", expires_in: 3600 }));
-  try {
-    const auth = serviceAccountAuth({
-      key: {
-        client_email: "svc@example.iam.gserviceaccount.com",
-        private_key: pem.replace(/\n/g, "\\n"), // secret stores often preserve escaped newlines
-        token_uri: "https://oauth2.example.test/token",
-      },
-      scopes: "scope-one scope-two",
-    });
-    assert.equal(await auth.getToken(), "tok");
-    assert.equal(calls[0].url, "https://oauth2.example.test/token");
-    const assertion = new URLSearchParams(calls[0].body).get("assertion")!;
-    const claims = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString());
-    assert.equal(claims.aud, "https://oauth2.example.test/token");
-  } finally {
-    restore();
-  }
+  await withAuthFetch(
+    () => tokenJson({ access_token: "tok", expires_in: 3600 }),
+    async (calls) => {
+      const auth = serviceAccountAuth({
+        key: {
+          client_email: "svc@example.iam.gserviceaccount.com",
+          private_key: pem.replace(/\n/g, "\\n"), // secret stores often preserve escaped newlines
+          token_uri: "https://oauth2.example.test/token",
+        },
+        scopes: "scope-one scope-two",
+      });
+      assert.equal(await auth.getToken(), "tok");
+      assert.equal(calls[0].url, "https://oauth2.example.test/token");
+      const assertion = new URLSearchParams(calls[0].body).get("assertion")!;
+      const claims = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString());
+      assert.equal(claims.aud, "https://oauth2.example.test/token");
+    },
+  );
 });
 
 test("serviceAccountAuth validates missing and malformed keys as AuthError", () => {

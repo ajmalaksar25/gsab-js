@@ -33,7 +33,7 @@ test("loopbackAuth reads a BOM-prefixed client_secret without crashing", async (
   const tok = join(dir, "token.json");
   writeFileSync(tok, JSON.stringify({ refresh_token: "r" }));
   const creds = await loopbackAuth({ clientSecretPath: secret, tokenPath: tok });
-  assert.equal(typeof creds.getToken, "function"); // constructed — the BOM was stripped
+  assert.equal(typeof creds.getToken, "function");
   assert.equal(typeof creds.invalidate, "function");
   creds.invalidate?.();
 });
@@ -92,9 +92,7 @@ test("refreshTokenAuth accepts a single packed GSAB_CREDENTIALS value", () => {
     JSON.stringify({ client_id: "a", client_secret: "b", refresh_token: "c" }),
   ).toString("base64url");
   withCleanEnv(() => {
-    // explicit option
     assert.equal(typeof refreshTokenAuth({ credentials: blob }).getToken, "function");
-    // env var
     process.env.GSAB_CREDENTIALS = blob;
     assert.equal(typeof refreshTokenAuth().getToken, "function");
   });

@@ -35,6 +35,17 @@ type _ActiveIsNullableBoolean = Assert<Equal<UsersRow["active"], boolean | null>
 type _BornIsNullableString = Assert<Equal<UsersRow["born"], string | null>>;
 type _SeenAtIsNullableString = Assert<Equal<UsersRow["seenAt"], string | null>>;
 
+const inferenceChecks: [
+  _IdIsNumber,
+  _NameIsString,
+  _DefaultedPlanIsString,
+  _AgeIsNullableNumber,
+  _ActiveIsNullableBoolean,
+  _BornIsNullableString,
+  _SeenAtIsNullableString,
+] = [true, true, true, true, true, true, true];
+void inferenceChecks;
+
 const db = connect("1abcDEF-_xyz").sheet(users);
 
 // Compile-time inference checks. This function is intentionally never called; `npm run check`

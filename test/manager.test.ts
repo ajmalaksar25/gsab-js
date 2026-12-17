@@ -9,8 +9,11 @@ import {
   RICH_GRID,
   RICH_HEADERS,
   SID,
+  appendCalls,
   captureFetch,
+  cellBatches,
   gvizPayload,
+  hasCellWrite,
   richSchema,
   sheetFor,
   userSchema,
@@ -37,7 +40,7 @@ test("createSheet posts a create, writes the header row, and binds the id", asyn
 test("insert appends coerced rows with defaults and enforces the primary key", async () => {
   await withSheets({}, async (calls) => {
     await db().insert({ id: 2, name: "Linus" });
-    assert.deepEqual(calls.find((c) => c.url.includes(":append"))!.body.values, [[2, "Linus", "free"]]);
+    assert.deepEqual(appendCalls(calls)[0]!.body.values, [[2, "Linus", "free"]]);
     await assert.rejects(() => db().insert({ id: 1, name: "Clone" }), DuplicateKeyError);
   });
 });
@@ -45,7 +48,7 @@ test("insert appends coerced rows with defaults and enforces the primary key", a
 test("bulkInsert appends many rows and returns the count", async () => {
   await withSheets({}, async (calls) => {
     assert.equal(await db().bulkInsert([{ id: 2, name: "Linus" }, { id: 3, name: "Grace", plan: "pro" }]), 2);
-    assert.deepEqual(calls.find((c) => c.url.includes(":append"))!.body.values, [
+    assert.deepEqual(appendCalls(calls)[0]!.body.values, [
       [2, "Linus", "free"],
       [3, "Grace", "pro"],
     ]);
@@ -55,11 +58,11 @@ test("bulkInsert appends many rows and returns the count", async () => {
 test("update writes only changed cells, one per changed field", async () => {
   await withSheets({}, async (calls) => {
     assert.equal(await db().update({ id: 1 }, { plan: "team" }), 1);
-    let batch = calls.find((c) => c.url.endsWith("/values:batchUpdate"))!;
+    let batch = cellBatches(calls)[0]!;
     assert.deepEqual(batch.body.data, [{ range: "'users'!C2", values: [["team"]] }]);
 
     await db().update({ id: 1 }, { name: "Ada2", plan: "team" });
-    batch = calls.filter((c) => c.url.endsWith("/values:batchUpdate")).at(-1)!;
+    batch = cellBatches(calls).at(-1)!;
     assert.deepEqual(batch.body.data.map((d: any) => d.range), ["'users'!B2", "'users'!C2"]);
   });
 });
@@ -93,16 +96,16 @@ test("delete removes rows bottom-up, coalescing contiguous groups only", async (
 test("upsert updates an existing key and inserts a new one", async () => {
   await withSheets({}, async (calls) => {
     assert.equal(await db().upsert({ id: 1, plan: "team" }), "updated");
-    assert.ok(calls.some((c) => c.url.endsWith("/values:batchUpdate")));
+    assert.ok(cellBatches(calls).length > 0);
     assert.equal(await db().upsert({ id: 9, name: "New" }), "inserted");
-    assert.ok(calls.some((c) => c.url.includes(":append")));
+    assert.ok(appendCalls(calls).length > 0);
   });
 });
 
 test("string keys and filters coerce to the stored integer column", async () => {
   await withSheets({}, async (calls) => {
     assert.equal(await db().upsert({ id: "1", plan: "team" }), "updated");
-    assert.ok(!calls.some((c) => c.url.includes(":append")));
+    assert.equal(appendCalls(calls).length, 0);
     await assert.rejects(() => db().insert({ id: "1", name: "Clone" }), DuplicateKeyError);
     assert.equal(await db().update({ id: "1" }, { plan: "team" }), 1);
     assert.equal(await db().delete({ id: { $in: ["1"] } }), 1);
@@ -121,7 +124,7 @@ test("A1 ranges quote tab names with spaces and escape apostrophes", async () =>
   const manager = sheetFor(quoted);
   await withSheets({}, async (calls) => {
     assert.equal(await manager.update({ id: 1 }, { plan: "team" }), 1);
-    assert.equal(calls.find((c) => c.url.endsWith("/values:batchUpdate"))!.body.data[0].range, "'Team''s Sheet'!C2");
+    assert.equal(cellBatches(calls)[0]!.body.data[0].range, "'Team''s Sheet'!C2");
     assert.match(calls.find((c) => c.url.includes("/values/") && c.method === "GET")!.url, /\/values\/'Team''s%20Sheet'/);
   });
 });
@@ -130,7 +133,7 @@ test("bulk appends and cell-write batches chunk at 500 entries", async () => {
   await withSheets({}, async (calls) => {
     const records = Array.from({ length: 501 }, (_, i) => ({ id: i + 100, name: `User ${i}` }));
     assert.equal(await db().bulkInsert(records), 501);
-    const appends = calls.filter((c) => c.url.includes(":append"));
+    const appends = appendCalls(calls);
     assert.deepEqual(appends.map((c) => c.body.values.length), [500, 1]);
     assert.equal(appends[1].body.values[0][0], 600);
   });
@@ -138,7 +141,7 @@ test("bulk appends and cell-write batches chunk at 500 entries", async () => {
   const grid = [["id", "name", "plan"], ...Array.from({ length: 251 }, (_, i) => [String(i + 10), `User ${i}`, "free"])];
   await withSheets({ grid }, async (calls) => {
     assert.equal(await db().update({ plan: "free" }, { name: "Updated", plan: "pro" }), 251);
-    const writes = calls.filter((c) => c.url.endsWith("/values:batchUpdate"));
+    const writes = cellBatches(calls);
     assert.deepEqual(writes.map((c) => c.body.data.length), [500, 2]);
   });
 });
@@ -158,19 +161,22 @@ test("_grid uses typed render options and blank spacers do not shift real row in
     const gridRead = calls.find((c) => c.url.includes("/values/") && c.method === "GET")!;
     assert.match(gridRead.url, /valueRenderOption=UNFORMATTED_VALUE/);
     assert.match(gridRead.url, /dateTimeRenderOption=FORMATTED_STRING/);
-    assert.equal(calls.find((c) => c.url.endsWith("/values:batchUpdate"))!.body.data[0].range, "'users'!D4");
+    assert.equal(cellBatches(calls)[0]!.body.data[0].range, "'users'!D4");
   });
 });
 
 test("update and delete validate filters and schema fields before touching the network", async () => {
   await withSheets(richMock, async (calls) => {
-    await assert.rejects(() => richDb().update({}, { plan: "x" }), ValidationError);
-    await assert.rejects(() => richDb().delete({}), ValidationError);
-    await assert.rejects(() => richDb().update(undefined as any, { plan: "x" }), ValidationError);
-    await assert.rejects(() => richDb().update({ emial: "ada@x" }, { plan: "x" }), /filter.*not in the schema/);
-    await assert.rejects(() => richDb().update({ id: 1 }, { emial: "a@x" }), /update\(\).*not in the schema/);
-    await assert.rejects(() => richDb().upsert({ id: 1, emial: "a@x" }), /upsert\(\).*not in the schema/);
-    await assert.rejects(() => richDb().update({ id: 999 }, { age: 3.9 }), ValidationError);
+    const invalidWrites: Array<[() => Promise<unknown>, any]> = [
+      [() => richDb().update({}, { plan: "x" }), ValidationError],
+      [() => richDb().delete({}), ValidationError],
+      [() => richDb().update(undefined as any, { plan: "x" }), ValidationError],
+      [() => richDb().update({ emial: "ada@x" }, { plan: "x" }), /filter.*not in the schema/],
+      [() => richDb().update({ id: 1 }, { emial: "a@x" }), /update\(\).*not in the schema/],
+      [() => richDb().upsert({ id: 1, emial: "a@x" }), /upsert\(\).*not in the schema/],
+      [() => richDb().update({ id: 999 }, { age: 3.9 }), ValidationError],
+    ];
+    for (const [write, error] of invalidWrites) await assert.rejects(write, error);
     assert.equal(calls.length, 0);
   });
 });
@@ -182,16 +188,20 @@ test("unique fields reject other-row and multi-row conflicts but allow the row's
       () => richDb().update({ age: { $gt: 20 } }, { email: "same@x" }),
       (e: unknown) => e instanceof DuplicateKeyError && /3 rows/.test((e as Error).message),
     );
-    assert.ok(!calls.some((c) => c.url.endsWith("/values:batchUpdate")));
+    assert.equal(cellBatches(calls).length, 0);
     assert.equal(await richDb().update({ id: 1 }, { email: "ada@x" }), 1);
   });
 });
 
 test("upsert enforces non-key unique fields on insert and update branches", async () => {
   await withSheets(richMock, async (calls) => {
-    await assert.rejects(() => richDb().upsert({ id: 9, name: "New", email: "ada@x" }), DuplicateKeyError);
-    await assert.rejects(() => richDb().upsert({ id: 1, email: "linus@x" }), DuplicateKeyError);
-    assert.ok(!calls.some((c) => c.url.includes(":append") || c.url.endsWith("/values:batchUpdate")));
+    for (const write of [
+      () => richDb().upsert({ id: 9, name: "New", email: "ada@x" }),
+      () => richDb().upsert({ id: 1, email: "linus@x" }),
+    ]) {
+      await assert.rejects(write, DuplicateKeyError);
+    }
+    assert.equal(hasCellWrite(calls), false);
     assert.equal(await richDb().upsert({ id: 1, email: "ada@x", plan: "pro" }), "updated");
   });
 });
