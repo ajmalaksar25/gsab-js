@@ -27,6 +27,12 @@ import { SheetCache, createCache } from "./cache";
 import type { CacheOptions } from "./cache";
 import type { Row, SheetManager } from "./manager";
 
+export interface UseSheetOptions extends CacheOptions {
+  /** Rows already available from SSR/initial render. They render immediately (loading=false)
+   *  and are replaced by the first live snapshot. */
+  initialData?: Row[];
+}
+
 export interface UseSheetResult<T extends Row = Row> {
   /** Current rows (empty until the first snapshot loads). */
   rows: T[];
@@ -47,15 +53,43 @@ interface Store {
   cache: SheetCache;
   subscribe: (onChange: () => void) => () => void;
   getSnapshot: () => State;
+  getServerSnapshot: () => State;
   refresh: () => Promise<void>;
 }
 
-function makeStore(source: SheetManager | SheetCache, opts: CacheOptions): Store {
+/** Serialize option values for dependency keys: objects key-order-insensitively, and RegExp
+ *  by source+flags — never collapsing every regex to "{}". */
+function serializeForDeps(v: unknown): string {
+  if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
+  if (v instanceof Date) return `Date(${v.toISOString()})`;
+  if (Array.isArray(v)) return `[${v.map(serializeForDeps).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v as Record<string, unknown>)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${serializeForDeps((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "undefined";
+}
+
+function makeStore(source: SheetManager | SheetCache, opts: UseSheetOptions): Store {
   const owned = !(source instanceof SheetCache);
   const cache = owned ? createCache(source, opts) : source;
-  let state: State = { rows: cache.all(), loading: !cache.loaded, error: undefined };
+  const hasInitial = opts.initialData !== undefined;
+  let state: State = cache.loaded
+    ? { rows: cache.all(), loading: false, error: undefined }
+    : hasInitial
+      ? { rows: opts.initialData!, loading: false, error: undefined }
+      : { rows: cache.all(), loading: true, error: undefined };
+  // A fixed object — useSyncExternalStore's server snapshot must be deterministic.
+  const serverSnapshot: State = {
+    rows: opts.initialData ?? [],
+    loading: !hasInitial,
+    error: undefined,
+  };
   const listeners = new Set<() => void>();
   const offs: Array<() => void> = [];
+  let attachGeneration = 0;
 
   const set = (patch: Partial<State>) => {
     state = { ...state, ...patch };
@@ -63,6 +97,8 @@ function makeStore(source: SheetManager | SheetCache, opts: CacheOptions): Store
   };
 
   const attach = () => {
+    attachGeneration += 1;
+    const generation = attachGeneration;
     offs.push(
       cache.on("ready", (rows) => set({ rows, loading: false, error: undefined })),
       cache.on("change", () => set({ rows: cache.all(), error: undefined })),
@@ -75,18 +111,25 @@ function makeStore(source: SheetManager | SheetCache, opts: CacheOptions): Store
     // A shared cache may have synced between our render and this subscribe — catch up.
     if (cache.loaded) set({ rows: cache.all(), loading: false });
     // Start our own cache always (idempotent); a shared one only if it was never started —
-    // a cache the caller deliberately stopped stays stopped.
+    // a cache the caller deliberately stopped stays stopped. Concurrent start() calls share
+    // one load, so StrictMode's remount doesn't double-read.
     if (owned || (!cache.running && !cache.loaded)) {
       cache.start().then(
         () => {
-          if (state.loading) set({ rows: cache.all(), loading: false });
+          if (generation === attachGeneration && state.loading) {
+            set({ rows: cache.all(), loading: false });
+          }
         },
-        (error) => set({ error, loading: false }), // start() cleaned up; refresh() retries
+        (error) => {
+          // A detached (StrictMode/unmounted) store must not swallow or apply a stale rejection.
+          if (generation === attachGeneration) set({ error, loading: false });
+        },
       );
     }
   };
 
   const detach = () => {
+    attachGeneration += 1; // stale-start guards below compare against this
     for (const off of offs.splice(0)) off();
     if (owned) cache.stop();
   };
@@ -102,15 +145,20 @@ function makeStore(source: SheetManager | SheetCache, opts: CacheOptions): Store
       };
     },
     getSnapshot: () => state,
+    getServerSnapshot: () => serverSnapshot,
     async refresh() {
+      const generation = attachGeneration;
       try {
-        // If our own poller died on a failed initial load, retry the whole start —
-        // a bare refresh() would fetch rows but leave the cache unpolled forever.
-        if (owned && !cache.running) await cache.start();
+        // If the poller never got going (failed initial load), retry the whole start —
+        // a bare refresh() would fetch rows but leave the cache unpolled forever. This
+        // applies to shared caches too, not just hook-owned ones.
+        if (!cache.running && !cache.loaded) await cache.start();
         else await cache.refresh();
-        set({ rows: cache.all(), loading: false, error: undefined });
+        if (generation === attachGeneration) {
+          set({ rows: cache.all(), loading: false, error: undefined });
+        }
       } catch (error) {
-        set({ error });
+        if (generation === attachGeneration) set({ error });
       }
     },
   };
@@ -120,17 +168,21 @@ function makeStore(source: SheetManager | SheetCache, opts: CacheOptions): Store
  *
  *  `source` — a SheetManager (`connect(url).sheet()`; the hook owns the poller) or a shared
  *  SheetCache (`createCache(...)`; the hook only subscribes). `opts` applies when a manager
- *  is passed; `opts.filters` is compared by value, so an inline literal is fine. */
+ *  is passed; `opts.filters` is compared by value (RegExp included), so an inline literal is fine. */
 export function useSheet<T extends Row = Row>(
   source: SheetManager | SheetCache,
-  opts: CacheOptions = {},
+  opts: UseSheetOptions = {},
 ): UseSheetResult<T> {
   const { interval, key } = opts;
-  const filtersKey = JSON.stringify(opts.filters ?? null);
+  const filtersKey = serializeForDeps(opts.filters ?? null);
+  const initialDataKey = serializeForDeps(opts.initialData ?? null);
   // Recreate the store only when the source or a meaningful option actually changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const store = useMemo(() => makeStore(source, opts), [source, interval, key, filtersKey]);
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const store = useMemo(
+    () => makeStore(source, opts),
+    [source, interval, key, filtersKey, initialDataKey],
+  );
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   return {
     rows: state.rows as T[],
     loading: state.loading,

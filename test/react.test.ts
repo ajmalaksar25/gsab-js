@@ -195,3 +195,91 @@ test("survives React StrictMode double-mounting", async () => {
   hook.unmount();
   assert.equal(hook.current.cache.running, false);
 });
+
+test("initialData renders immediately and is replaced by the first live snapshot", async () => {
+  const m = fakeManager([{ id: 2, name: "live" }]);
+  const hook = renderHook<UseSheetResult>(() =>
+    useSheet(m, { key: "id", interval: 60_000, initialData: [{ id: 1, name: "ssr" }] }),
+  );
+  assert.equal(hook.current.loading, false);
+  assert.deepEqual(hook.current.rows, [{ id: 1, name: "ssr" }]);
+  await flush();
+  assert.deepEqual(hook.current.rows, [{ id: 2, name: "live" }]);
+  hook.unmount();
+});
+
+test("getServerSnapshot is deterministic and uses initialData for SSR", async () => {
+  const { renderToString } = await import("react-dom/server");
+  const m = fakeManager([]);
+  function Probe() {
+    const { rows, loading } = useSheet(m, {
+      key: "id",
+      initialData: [{ id: 1, name: "server" }],
+    });
+    return React.createElement("div", null, `${String(rows[0]?.name)}:${String(loading)}`);
+  }
+  const first = renderToString(React.createElement(Probe));
+  const second = renderToString(React.createElement(Probe));
+  assert.equal(first, second);
+  assert.match(first, /server:false/);
+});
+
+test("RegExp filters serialize by source+flags, so changing the pattern rebuilds the store", async () => {
+  const m = fakeManager([{ id: 1, name: "Ada" }]);
+  let pattern = /a/i;
+  const results: UseSheetResult[] = [];
+  function Probe() {
+    results.push(useSheet(m, { key: "id", interval: 60_000, filters: { name: pattern } }));
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(React.createElement(Probe)));
+  const firstCache = results.at(-1)!.cache;
+  pattern = /a/i; // same effective regex: no rebuild
+  act(() => root.render(React.createElement(Probe)));
+  assert.equal(results.at(-1)!.cache, firstCache);
+  pattern = /z/; // different regex must not collapse to the same "{}" dependency key
+  act(() => root.render(React.createElement(Probe)));
+  assert.notEqual(results.at(-1)!.cache, firstCache);
+  act(() => root.unmount());
+});
+
+test("a shared cache recovers polling after a failed initial load via refresh()", async () => {
+  const m = fakeManager([]);
+  m.read = async () => {
+    throw new Error("offline");
+  };
+  const cache = createCache(m, { key: "id", interval: 60_000 });
+  const hook = renderHook<UseSheetResult>(() => useSheet(cache));
+  await flush();
+  assert.match(String(hook.current.error), /offline/);
+  assert.equal(cache.running, false);
+
+  m.read = async () => [{ id: 7 }];
+  await act(async () => hook.current.refresh());
+  assert.equal(hook.current.error, undefined);
+  assert.deepEqual(hook.current.rows, [{ id: 7 }]);
+  assert.equal(cache.running, true); // restart works for shared caches too
+  hook.unmount();
+  cache.stop();
+});
+
+test("StrictMode ignores a stale initial-load rejection and still surfaces the real error", async () => {
+  let rejectRead!: (e: Error) => void;
+  const m = {
+    schema: { primaryKey: "id" },
+    async read() {
+      await new Promise<void>((_, reject) => (rejectRead = reject));
+      return [];
+    },
+  } as any;
+  const hook = renderHook<UseSheetResult>(
+    () => useSheet(m, { key: "id", interval: 60_000 }),
+    (node) => React.createElement(React.StrictMode, null, node),
+  );
+  rejectRead(new Error("late failure"));
+  await flush();
+  assert.match(String(hook.current.error), /late failure/);
+  assert.equal(hook.current.loading, false);
+  hook.unmount();
+});

@@ -7,7 +7,7 @@ import {
   toCell,
   valuesEqual,
 } from "./coerce";
-import { DuplicateKeyError, ValidationError } from "./errors";
+import { DuplicateKeyError, NotFoundError, ValidationError } from "./errors";
 import { runGvizQuery } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
 import { sleep } from "./util";
@@ -48,18 +48,31 @@ export interface WatchOptions {
   signal?: AbortSignal;
 }
 
+export interface ReadOptions {
+  /** Abort the underlying gviz read (used by watch()). */
+  signal?: AbortSignal;
+}
+
 // Mirror the Python read() filter operators.
 const OPERATORS: Record<string, (a: any, t: any) => boolean> = {
-  $eq: (a, t) => a === t,
-  $ne: (a, t) => a !== t,
-  $gt: (a, t) => a != null && a > t,
-  $gte: (a, t) => a != null && a >= t,
-  $lt: (a, t) => a != null && a < t,
-  $lte: (a, t) => a != null && a <= t,
-  $in: (a, t) => Array.isArray(t) && t.includes(a),
-  $nin: (a, t) => Array.isArray(t) && !t.includes(a),
-  $contains: (a, t) => String(a).includes(String(t)),
-  $regex: (a, t) => new RegExp(String(t)).test(String(a)),
+  $eq: (a, t) => valuesEqual(a, t),
+  $ne: (a, t) => !valuesEqual(a, t),
+  $gt: (a, t) => a != null && t != null && a > t,
+  $gte: (a, t) => a != null && t != null && a >= t,
+  $lt: (a, t) => a != null && t != null && a < t,
+  $lte: (a, t) => a != null && t != null && a <= t,
+  $in: (a, t) => Array.isArray(t) && t.some((x) => valuesEqual(a, x)),
+  $nin: (a, t) => Array.isArray(t) && t.every((x) => !valuesEqual(a, x)),
+  $contains: (a, t) => a != null && t != null && String(a).includes(String(t)),
+  $regex: (a, t) => {
+    if (a == null || t == null) return false;
+    try {
+      const re = t instanceof RegExp ? t : new RegExp(String(t));
+      return re.test(String(a));
+    } catch (e) {
+      throw new ValidationError(`Invalid $regex pattern ${JSON.stringify(String(t))}.`, { cause: e });
+    }
+  },
 };
 
 /** A filter value is an operator map only if it's a plain object whose keys ALL start with "$"
@@ -110,11 +123,16 @@ function normShareRole(role: string): string {
   return r;
 }
 
+function blankRow(cells: unknown[] | undefined): boolean {
+  return !cells?.length || cells.every((c) => c === null || c === undefined || c === "");
+}
+
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
  *  (create / insert / update / delete / upsert / share via the Sheets + Drive REST API). */
 export class SheetManager {
   connection: SheetConnection;
   schema?: Schema;
+  private _gidCache = new Map<string, number>();
 
   constructor(connection: SheetConnection, schema?: Schema) {
     this.connection = connection;
@@ -144,24 +162,39 @@ export class SheetManager {
     return this.connection.getToken();
   }
 
+  /** Reject misspelled fields on writes — silently ignoring them loses user data. */
+  private _assertKnownFields(record: Row, what: string): void {
+    if (!this.schema) return;
+    const unknown = Object.keys(record).filter(
+      (f) => !Object.prototype.hasOwnProperty.call(this.schema!.fields, f),
+    );
+    if (unknown.length) {
+      throw new ValidationError(
+        `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
+          `Known fields: ${this.schema.fieldNames.join(", ")}.`,
+      );
+    }
+  }
+
   // --- reads (gviz — work on a public sheet with no auth) --------------------
 
   /** Read rows, optionally filtered client-side (`{field: value}` or `{field: {$op: value}}`). */
-  async read(filters?: Filters): Promise<Row[]> {
+  async read(filters?: Filters, opts: ReadOptions = {}): Promise<Row[]> {
     const token = await this._token();
     const rows = await runGvizQuery(this._id, "SELECT *", {
       sheet: this.schema?.name,
       token,
       dropUnlabeled: true,
+      signal: opts.signal,
     });
     const typed = coerceRows(rows, this.schema);
     return filters ? typed.filter((r) => matchesFilters(r, filters, this.schema)) : typed;
   }
 
   /** Run a server-side gviz query (columns by letter, e.g. "SELECT A, D WHERE D = 'pro'"). */
-  async query(sql: string): Promise<Row[]> {
+  async query(sql: string, opts: ReadOptions = {}): Promise<Row[]> {
     const token = await this._token();
-    return runGvizQuery(this._id, sql, { sheet: this.schema?.name, token });
+    return runGvizQuery(this._id, sql, { sheet: this.schema?.name, token, signal: opts.signal });
   }
 
   /** Poll + diff; yields `{added, updated, removed}`. Experimental — polling, not push. */
@@ -172,7 +205,14 @@ export class SheetManager {
     let first = true;
     while (true) {
       if (signal?.aborted) return;
-      const rows = await this.read(filters);
+      let rows: Row[];
+      try {
+        rows = await this.read(filters, { signal });
+      } catch (e) {
+        if (signal?.aborted) return; // abort ends the generator rather than erroring it
+        throw e;
+      }
+      if (signal?.aborted) return;
       const current = new Map<unknown, Row>(rows.map((r) => [rowKey(r, key, this.schema), r]));
       if (first) {
         if (emitInitial && current.size) {
@@ -208,36 +248,65 @@ export class SheetManager {
   private async _grid(
     token: string | null,
   ): Promise<{ headers: string[]; rows: { rowIndex: number; record: Row }[] }> {
-    const res = await sheetsApi(token, `/${this._id}/values/${encodeURIComponent(this._qtab())}`);
+    const res = await sheetsApi(
+      token,
+      `/${this._id}/values/${encodeURIComponent(this._qtab())}` +
+        "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING",
+    );
     const values: unknown[][] = res.values || [];
     const headers = values.length
       ? values[0].map(String)
       : this.schema
         ? this.schema.fieldNames
         : [];
-    const rows = values.slice(1).map((cells, i) => ({
-      rowIndex: i + 2, // header occupies row 1
-      record: rowToRecord(cells, headers, this.schema),
-    }));
+    // Skip completely blank spacer rows, but keep rowIndex tied to the REAL 1-based sheet
+    // row — a spacer must never shift the addresses of the rows below it.
+    const rows = values
+      .slice(1)
+      .map((cells, i) => ({
+        rowIndex: i + 2, // header occupies row 1
+        record: rowToRecord(cells, headers, this.schema),
+        blank: blankRow(cells),
+      }))
+      .filter((x) => !x.blank)
+      .map(({ rowIndex, record }) => ({ rowIndex, record }));
     return { headers, rows };
   }
 
   private async _sheetGid(token: string | null): Promise<number> {
+    const cacheKey = `${this._id}::${this._tab}`;
+    const cached = this._gidCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`);
     const sheets: { properties?: { sheetId?: number; title?: string } }[] = meta.sheets || [];
-    const match = sheets.find((s) => s.properties?.title === this._tab) ?? sheets[0];
-    return match?.properties?.sheetId ?? 0;
+    const match = sheets.find((s) => s.properties?.title === this._tab);
+    if (!match || match.properties?.sheetId === undefined) {
+      const titles = sheets.map((s) => s.properties?.title).filter(Boolean).join(", ") || "(none)";
+      throw new NotFoundError(
+        `Tab '${this._tab}' not found in the spreadsheet (available tabs: ${titles}). ` +
+          "Check the schema name — the delete operation needs the exact tab.",
+      );
+    }
+    const gid = match.properties.sheetId;
+    this._gidCache.set(cacheKey, gid);
+    return gid;
+  }
+
+  private _canonUnique(field: string, v: unknown): string | null {
+    if (!this.schema) return null;
+    if (v == null || v === "") return null;
+    return JSON.stringify(fromCell(v, this.schema.fields[field].type));
   }
 
   private _checkUnique(existing: Row[], incoming: Row[]): void {
     if (!this.schema?.uniqueFields.length) return;
     for (const field of this.schema.uniqueFields) {
-      const type = this.schema.fields[field].type;
       // Canonicalize both sides to the same typed form so "1" and 1 collide for an integer key.
-      const canon = (v: unknown) => (v == null || v === "" ? null : JSON.stringify(fromCell(v, type)));
-      const seen = new Set(existing.map((r) => canon(r[field])).filter((v) => v != null));
+      const seen = new Set(
+        existing.map((r) => this._canonUnique(field, r[field])).filter((v) => v != null),
+      );
       for (const rec of incoming) {
-        const key = canon(rec[field]);
+        const key = this._canonUnique(field, rec[field]);
         if (key == null) continue;
         if (seen.has(key)) {
           throw new DuplicateKeyError(
@@ -245,6 +314,59 @@ export class SheetManager {
           );
         }
         seen.add(key);
+      }
+    }
+  }
+
+  /** Enforce unique/primaryKey on update(): one row may take a value no OTHER row holds;
+   *  writing one non-null unique value onto many rows can never succeed. */
+  private _checkUpdateUnique(
+    gridRows: { rowIndex: number; record: Row }[],
+    matches: { rowIndex: number; record: Row }[],
+    updates: Row,
+  ): void {
+    if (!this.schema?.uniqueFields.length) return;
+    for (const field of this.schema.uniqueFields) {
+      if (!(field in updates)) continue;
+      const key = this._canonUnique(field, updates[field]);
+      if (key == null) continue; // clearing an optional unique column is allowed
+      if (matches.length > 1) {
+        throw new DuplicateKeyError(
+          `Cannot set unique field '${field}' to the same value on ${matches.length} rows.`,
+        );
+      }
+      const self = matches[0]?.rowIndex;
+      for (const row of gridRows) {
+        if (row.rowIndex === self) continue;
+        if (this._canonUnique(field, row.record[field]) === key) {
+          throw new DuplicateKeyError(
+            `Duplicate value for unique field '${field}': ${JSON.stringify(updates[field])}.`,
+          );
+        }
+      }
+    }
+  }
+
+  /** Enforce the non-key unique fields on both upsert branches (the key itself is already
+   *  matched by upsert's lookup). */
+  private _checkUpsertUnique(
+    gridRows: { rowIndex: number; record: Row }[],
+    data: Row,
+    key: string,
+    excludeRowIndex?: number,
+  ): void {
+    if (!this.schema?.uniqueFields.length) return;
+    for (const field of this.schema.uniqueFields) {
+      if (field === key || !(field in data)) continue;
+      const canon = this._canonUnique(field, data[field]);
+      if (canon == null) continue;
+      for (const row of gridRows) {
+        if (row.rowIndex === excludeRowIndex) continue;
+        if (this._canonUnique(field, row.record[field]) === canon) {
+          throw new DuplicateKeyError(
+            `Duplicate value for unique field '${field}': ${JSON.stringify(data[field])}.`,
+          );
+        }
       }
     }
   }
@@ -298,6 +420,7 @@ export class SheetManager {
       body: { properties: { title }, sheets: [{ properties: { title: this._tab } }] },
     });
     this.connection.spreadsheetId = res.spreadsheetId;
+    this._gidCache.clear();
     if (this.schema) {
       await sheetsApi(token, this._valuesUrl("A1", "?valueInputOption=RAW"), {
         method: "PUT",
@@ -339,11 +462,19 @@ export class SheetManager {
   /** Update every row matching `filters` with `updates` (omitted fields keep their value).
    *  Returns the number of rows changed. */
   async update(filters: Filters, updates: Row): Promise<number> {
+    if (!filters || Object.keys(filters).length === 0) {
+      throw new ValidationError(
+        "update() needs at least one filter — an empty filter would update every row.",
+      );
+    }
+    this._assertKnownFields(filters ?? {}, "update() filter");
+    this._assertKnownFields(updates ?? {}, "update()");
+    if (this.schema) validateRecord(this.schema, updates, true);
     const token = await this._token();
     const grid = await this._grid(token);
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
-    if (this.schema) validateRecord(this.schema, updates, true);
+    this._checkUpdateUnique(grid.rows, matches, updates);
     // Write only the changed cells (not the whole row) so concurrent edits to different
     // fields of the same row don't clobber each other.
     const data = matches.flatMap((m) => this._cellWrites(grid.headers, m.rowIndex, updates));
@@ -353,6 +484,11 @@ export class SheetManager {
 
   /** Delete every row matching `filters`. Returns the number of rows deleted. */
   async delete(filters: Filters): Promise<number> {
+    if (!filters || Object.keys(filters).length === 0) {
+      throw new ValidationError(
+        "delete() needs at least one filter — an empty filter would delete every row.",
+      );
+    }
     const token = await this._token();
     const grid = await this._grid(token);
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
@@ -378,6 +514,7 @@ export class SheetManager {
         "upsert() needs a key — set a primaryKey on the schema or pass { key }.",
       );
     }
+    this._assertKnownFields(data ?? {}, "upsert()");
     const keyValue = data[key];
     if (keyValue == null || keyValue === "") {
       throw new ValidationError(`upsert() record is missing its key field '${key}'.`);
@@ -389,6 +526,7 @@ export class SheetManager {
     const match = grid.rows.find((x) => valuesEqual(x.record[key], target));
     if (match) {
       if (this.schema) validateRecord(this.schema, data, true);
+      this._checkUpsertUnique(grid.rows, data, key, match.rowIndex);
       // Targeted cell-writes (only the supplied fields), same as update().
       const writes = this._cellWrites(grid.headers, match.rowIndex, data);
       if (writes.length) await this._batchWrite(token, writes);
@@ -396,6 +534,7 @@ export class SheetManager {
     }
     const prepared = this.schema ? applyDefaults(this.schema, data) : data;
     if (this.schema) validateRecord(this.schema, prepared);
+    this._checkUpsertUnique(grid.rows, prepared, key);
     await this._append(token, [recordToRow(prepared, grid.headers, this.schema)]);
     return "inserted";
   }

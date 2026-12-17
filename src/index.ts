@@ -38,4 +38,4 @@ export function connect(opts: string | ConnectOptions): SheetConnection {
 }
 
 /** Alias for `connect()` (familiar to supabase-js / convex users). */
-export const createClient = connect;
+export const createClient: typeof connect = connect;

@@ -174,3 +174,176 @@ test("a throwing listener doesn't break the loop or other listeners", async () =
   assert.equal(ok, 1);
   cache.stop();
 });
+
+test("insert/update/delete listeners observe the already-committed snapshot", async () => {
+  const m = fakeManager([{ id: 1, name: "Ada" }]);
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  const seen: any[] = [];
+  cache.on("insert", (row) => seen.push(["insert", cache.get((row as any).id), cache.all()]));
+  cache.on("update", (row) => seen.push(["update", cache.get((row as any).id)]));
+  cache.on("delete", () => seen.push(["delete", cache.size]));
+  await cache.start();
+  m.rows = [{ id: 1, name: "Ada2" }, { id: 2, name: "Grace" }];
+  await cache.refresh();
+  const updateEvent = seen.find((e) => e[0] === "update");
+  const insertEvent = seen.find((e) => e[0] === "insert");
+  assert.deepEqual(updateEvent, ["update", { id: 1, name: "Ada2" }]);
+  assert.deepEqual(insertEvent![1], { id: 2, name: "Grace" });
+  assert.equal(insertEvent![2].length, 2); // insertion is already visible during its own event
+  m.rows = [];
+  await cache.refresh();
+  assert.deepEqual(seen.at(-1), ["delete", 0]);
+  cache.stop();
+});
+
+test("concurrent start() calls share one initial load and resolve after it", async () => {
+  let reads = 0;
+  let release!: () => void;
+  const m = {
+    schema: { primaryKey: "id" },
+    async read() {
+      reads++;
+      await new Promise<void>((r) => (release = r));
+      return [{ id: 1 }];
+    },
+  } as any;
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  const a = cache.start();
+  const b = cache.start();
+  assert.equal(a, b); // literally one shared in-flight start
+  let settled = false;
+  void a.then(() => (settled = true));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false); // it does not resolve before the initial load
+  release();
+  await Promise.all([a, b]);
+  assert.equal(reads, 1);
+  assert.equal(cache.size, 1);
+  cache.stop();
+});
+
+test("start() coordinates with an in-flight refresh instead of racing it", async () => {
+  const releases: Array<() => void> = [];
+  let reads = 0;
+  const m = {
+    schema: { primaryKey: "id" },
+    async read() {
+      const i = reads++;
+      await new Promise<void>((r) => releases.push(r));
+      return [{ id: i + 1 }];
+    },
+  } as any;
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  const refreshing = cache.refresh(); // read #0
+  const starting = cache.start(); // must wait for #0, then use read #1
+  let started = false;
+  void starting.then(() => (started = true));
+  releases[0]!();
+  await refreshing;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(started, false);
+  assert.equal(reads, 2);
+  releases[1]!();
+  await starting;
+  assert.deepEqual(cache.all(), [{ id: 2 }]);
+  cache.stop();
+});
+
+test("stop() prevents an in-flight refresh from writing state or emitting post-stop events", async () => {
+  const m = fakeManager([{ id: 1 }]);
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  await cache.start();
+  let release!: () => void;
+  m.read = async () => {
+    await new Promise<void>((r) => (release = r));
+    return [{ id: 1 }, { id: 2 }];
+  };
+  let events = 0;
+  cache.on("insert", () => events++);
+  cache.on("sync", () => events++);
+  const pending = cache.refresh();
+  cache.stop();
+  release();
+  await pending;
+  assert.deepEqual(cache.all(), [{ id: 1 }]);
+  assert.equal(events, 0);
+});
+
+test("unsubscribing one duplicate registration leaves the other active", async () => {
+  const m = fakeManager([{ id: 1 }]);
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  await cache.start();
+  let count = 0;
+  const handler = () => count++;
+  const off1 = cache.on("insert", handler);
+  cache.on("insert", handler);
+  off1();
+  m.rows = [{ id: 1 }, { id: 2 }];
+  await cache.refresh();
+  assert.equal(count, 1); // one registration remains; the old filter() removed both
+  cache.stop();
+});
+
+test("poll backoff is exponential and capped", () => {
+  const m = fakeManager([]);
+  const cache = createCache(m, { key: "id", interval: 10 });
+  assert.equal((cache as any)._pollDelay(), 10);
+  (cache as any).pollFailures = 1;
+  assert.equal((cache as any)._pollDelay(), 20);
+  (cache as any).pollFailures = 3;
+  assert.equal((cache as any)._pollDelay(), 80);
+  (cache as any).pollFailures = 20;
+  assert.equal((cache as any)._pollDelay(), 640); // capped at x64, not 10 * 2^20
+});
+
+test("polling pauses while document.visibilityState is hidden and resumes on visibilitychange", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html>");
+  const oldDocument = (globalThis as any).document;
+  let visible = false;
+  Object.defineProperty(globalThis, "document", { value: dom.window.document, configurable: true });
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => (visible ? "visible" : "hidden"),
+  });
+  const m = fakeManager([{ id: 1 }]);
+  let reads = 0;
+  const base = m.read.bind(m);
+  m.read = async () => {
+    reads++;
+    return base();
+  };
+  const cache = createCache(m, { key: "id", interval: 1 });
+  try {
+    await cache.start(); // initial load still happens
+    assert.equal(reads, 1);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(reads, 1); // hidden: no polling
+    visible = true;
+    document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(reads > 1, `expected polling to resume, got ${reads} reads`);
+  } finally {
+    cache.stop();
+    dom.window.close();
+    if (oldDocument === undefined) delete (globalThis as any).document;
+    else Object.defineProperty(globalThis, "document", { value: oldDocument, configurable: true });
+  }
+});
+
+test("start() after a successful start is a no-op and does not spawn a second poll loop", async () => {
+  const m = fakeManager([{ id: 1 }]);
+  let reads = 0;
+  const base = m.read.bind(m);
+  m.read = async () => {
+    reads++;
+    return base();
+  };
+  const cache = createCache(m, { key: "id", interval: 10_000 });
+  await cache.start();
+  const task = (cache as any).task;
+  await cache.start();
+  assert.equal((cache as any).task, task);
+  assert.equal(reads, 1);
+  cache.stop();
+});

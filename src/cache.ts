@@ -26,6 +26,31 @@ export type CacheEvent = "insert" | "update" | "delete" | "change" | "ready" | "
 
 type Handler = (...args: any[]) => void;
 
+function pageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+/** Resolve once the page is visible again (or immediately outside a browser). Polling while
+ *  hidden wastes the user's Sheets quota on a tab nobody is looking at. */
+function waitForVisible(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (!pageHidden() || signal.aborted) return resolve();
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const onVisible = () => {
+      if (!pageHidden()) done();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    signal.addEventListener("abort", done);
+  });
+}
+
 export class SheetCache {
   private manager: SheetManager;
   private interval: number;
@@ -36,6 +61,9 @@ export class SheetCache {
   private controller?: AbortController;
   private task?: Promise<void>;
   private inflight?: Promise<void>;
+  private startPromise?: Promise<this>;
+  private generation = 0;
+  private pollFailures = 0;
   private _loaded = false;
 
   constructor(manager: SheetManager, opts: CacheOptions = {}) {
@@ -62,11 +90,19 @@ export class SheetCache {
     const list = this.listeners.get(event) ?? [];
     list.push(handler);
     this.listeners.set(event, list);
-    return () => this.listeners.set(event, (this.listeners.get(event) ?? []).filter((h) => h !== handler));
+    return () => {
+      // Remove ONE registration: subscribing the same handler twice must need two unsubscribes.
+      const current = this.listeners.get(event) ?? [];
+      const idx = current.indexOf(handler);
+      if (idx === -1) return;
+      const next = current.slice();
+      next.splice(idx, 1);
+      this.listeners.set(event, next);
+    };
   }
 
   private _emit(event: CacheEvent, ...args: unknown[]): void {
-    for (const handler of this.listeners.get(event) ?? []) {
+    for (const handler of (this.listeners.get(event) ?? []).slice()) {
       try {
         handler(...args);
       } catch {
@@ -108,41 +144,62 @@ export class SheetCache {
   }
 
   private async _refresh(): Promise<void> {
+    const generation = this.generation;
     const rows = await this.manager.read(this.filters);
+    // stop() while the read was in flight supersedes it: no post-stop state writes or events.
+    if (generation !== this.generation) return;
     const next = new Map<unknown, Row>(rows.map((r) => [this._k(r), r]));
     const added: Row[] = [];
-    const updated: Row[] = [];
+    const updated: [Row, Row | undefined][] = [];
     const removed: Row[] = [];
     for (const [k, row] of next) {
       const prev = this.snapshot.get(k);
-      if (prev === undefined) {
-        added.push(row);
-        this._emit("insert", row);
-      } else if (JSON.stringify(row) !== JSON.stringify(prev)) {
-        updated.push(row);
-        this._emit("update", row, prev);
-      }
+      if (prev === undefined) added.push(row);
+      else if (JSON.stringify(row) !== JSON.stringify(prev)) updated.push([row, prev]);
     }
     for (const [k, row] of this.snapshot) {
-      if (!next.has(k)) {
-        removed.push(row);
-        this._emit("delete", row);
-      }
+      if (!next.has(k)) removed.push(row);
     }
+    // Commit BEFORE emitting: listeners reading cache.all()/get() must see the new snapshot.
     this.snapshot = next;
     this._loaded = true;
+    this.pollFailures = 0;
+    for (const row of added) this._emit("insert", row);
+    for (const [row, prev] of updated) this._emit("update", row, prev);
+    for (const row of removed) this._emit("delete", row);
     if (added.length || updated.length || removed.length) {
-      this._emit("change", { added, updated, removed });
+      this._emit("change", {
+        added,
+        updated: updated.map(([row]) => row),
+        removed,
+      });
     }
     this._emit("sync", this.all());
   }
 
   /** Load the initial snapshot (emitting `ready`), then poll for changes in the background.
-   *  Resolves once the initial snapshot is loaded. Idempotent. */
-  async start(): Promise<this> {
-    if (this.controller) return this;
+   *  Resolves once the initial snapshot is loaded. Concurrent calls share the same load. */
+  start(): Promise<this> {
+    if (this.startPromise) return this.startPromise;
+    if (this.controller) return Promise.resolve(this); // already polling — idempotent
     const controller = new AbortController();
     this.controller = controller;
+    let promise!: Promise<this>;
+    promise = (async () => {
+      try {
+        return await this._start(controller);
+      } finally {
+        if (this.startPromise === promise) this.startPromise = undefined;
+      }
+    })();
+    this.startPromise = promise;
+    return promise;
+  }
+
+  private async _start(controller: AbortController): Promise<this> {
+    // Coordinate with a manual/in-flight refresh instead of racing it with a second read.
+    if (this.inflight) await this.inflight.catch(() => {});
+    if (controller.signal.aborted || this.controller !== controller) return this;
     let rows: Row[];
     try {
       rows = await this.manager.read(this.filters);
@@ -153,21 +210,33 @@ export class SheetCache {
     }
     // stop() (or stop()+start()) ran while the read was in flight: this call was superseded —
     // don't touch the snapshot or spawn a second poll loop.
-    if (controller.signal.aborted) return this;
+    if (controller.signal.aborted || this.controller !== controller) return this;
     this.snapshot = new Map(rows.map((r) => [this._k(r), r]));
     this._loaded = true;
+    this.pollFailures = 0;
     this._emit("ready", this.all());
     this.task = this._loop(controller.signal);
     return this;
   }
 
+  private _pollDelay(): number {
+    // Consecutive poll errors back off exponentially (x1, x2, x4, …), capped at x64.
+    return this.interval * 2 ** Math.min(this.pollFailures, 6);
+  }
+
   private async _loop(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
-      await sleep(this.interval, signal);
+      await waitForVisible(signal);
+      if (signal.aborted) break;
+      await sleep(this._pollDelay(), signal);
+      if (signal.aborted) break;
+      await waitForVisible(signal);
       if (signal.aborted) break;
       try {
         await this.refresh();
       } catch (e) {
+        if (signal.aborted) break;
+        this.pollFailures += 1;
         this._emit("error", e);
       }
     }
@@ -175,8 +244,11 @@ export class SheetCache {
 
   /** Stop polling. The cached snapshot stays readable. */
   stop(): void {
+    this.generation += 1; // supersede in-flight reads so they can't write or emit post-stop
+    this.pollFailures = 0;
     this.controller?.abort();
     this.controller = undefined;
+    this.startPromise = undefined;
   }
 }
 

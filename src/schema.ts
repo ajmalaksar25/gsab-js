@@ -47,6 +47,14 @@ export class Schema {
     this.name = def.name;
     this.fields = def.fields;
     this.fieldNames = Object.keys(def.fields);
+    const encrypted = this.fieldNames.filter((n) => def.fields[n].encrypted);
+    if (encrypted.length) {
+      throw new ValidationError(
+        `Field encryption is not yet supported in gsab-js (field(s): ${encrypted.join(", ")}). ` +
+          "Remove `encrypted: true` or use the Python gsab package, which implements encryption. " +
+          "Writing encrypted fields as plaintext would expose sensitive data.",
+      );
+    }
     const pks = this.fieldNames.filter((n) => def.fields[n].primaryKey);
     if (pks.length > 1) {
       throw new ValidationError(`A schema can have at most one primaryKey (got ${pks.join(", ")}).`);

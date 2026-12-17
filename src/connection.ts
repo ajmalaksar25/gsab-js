@@ -1,3 +1,4 @@
+import { ValidationError } from "./errors";
 import { SheetManager } from "./manager";
 import { normalizeSchema } from "./schema";
 import type { Schema, SchemaDef } from "./schema";
@@ -12,8 +13,15 @@ export const PUBLIC: Credentials = { getToken: async () => null };
 
 /** Pull a spreadsheet id out of a full Google Sheets URL, or pass an id straight through. */
 export function parseSheetId(urlOrId: string): string {
-  const m = urlOrId.match(/\/d\/([a-zA-Z0-9-_]+)/);
-  return m ? m[1] : urlOrId;
+  // In a URL the id is the complete /d/<segment> path segment; otherwise the input is the id.
+  const m = urlOrId.match(/\/d\/([^/?#]+)/);
+  const id = m ? m[1] : urlOrId;
+  if (!/^[a-zA-Z0-9-_]+$/.test(id)) {
+    throw new ValidationError(
+      `Invalid spreadsheet id ${JSON.stringify(id)}. Pass a bare spreadsheet id or a full Google Sheets URL.`,
+    );
+  }
+  return id;
 }
 
 export interface ConnectOptions {

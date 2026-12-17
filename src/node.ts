@@ -18,16 +18,17 @@
  *      const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(schema); */
 import { authenticate } from "@google-cloud/local-auth";
 import { OAuth2Client } from "google-auth-library";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
+import { readToken, tokenScopesSatisfied, writeToken } from "./token-store";
 
 const DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
 /** DIY: read/write ALL of the user's sheets (broader, sensitive scope). */
-export const FULL_SCOPES = [
+export const FULL_SCOPES: string[] = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/drive.file",
 ];
@@ -57,7 +58,7 @@ function readInstalledClient(path: string): { client_id: string; client_secret: 
   let raw: { installed?: Record<string, string>; web?: Record<string, string> };
   try {
     // Strip a UTF-8 BOM (a recurring gsab onboarding bug) before parsing.
-    raw = JSON.parse(readFileSync(path, "utf-8").replace(/^﻿/, ""));
+    raw = JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
   } catch (e) {
     throw new AuthError(
       `${path} is not valid JSON (${(e as Error).message}). Reinstall the gsab Python CLI and run ` +
@@ -69,23 +70,6 @@ function readInstalledClient(path: string): { client_id: string; client_secret: 
     throw new AuthError(`${path} is not a valid OAuth Desktop client (missing installed/web keys).`);
   }
   return { client_id: c.client_id, client_secret: c.client_secret };
-}
-
-function readToken(path: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null;
-  try {
-    return JSON.parse(readFileSync(path, "utf-8"));
-  } catch {
-    return null;
-  }
-}
-
-function writeToken(path: string, creds: Record<string, unknown>): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(creds, null, 2), { encoding: "utf-8", mode: 0o600 });
-  // writeFileSync's mode only applies on create; reassert on POSIX so rewrites stay owner-only.
-  // (On Windows, Node ignores POSIX mode — the token rests under the LOCALAPPDATA directory ACL.)
-  if (process.platform !== "win32") chmodSync(path, 0o600);
 }
 
 /** Sign in with Google via the loopback flow and return reusable `Credentials`.
@@ -107,20 +91,26 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
 
   let client: OAuth2Client;
   const cached = readToken(tokenPath);
-  if (cached?.refresh_token) {
+  if (cached?.refresh_token && tokenScopesSatisfied(cached, scopes)) {
     client = new OAuth2Client({ clientId: client_id, clientSecret: client_secret });
     client.setCredentials(cached);
   } else {
+    // A cached token with narrower scopes than requested can't satisfy this auth — re-consent.
     // local-auth bundles its own google-auth-library copy, so cast through unknown.
     client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as OAuth2Client;
     if (client.credentials?.refresh_token) {
       writeToken(tokenPath, client.credentials as Record<string, unknown>);
     }
   }
-  // Persist rotated tokens (Google may hand back a new refresh token).
-  client.on("tokens", (t) =>
-    writeToken(tokenPath, { ...(readToken(tokenPath) ?? {}), ...t } as Record<string, unknown>),
-  );
+  // Persist rotated tokens (Google may hand back a new refresh token). A filesystem failure
+  // must not crash the process from inside the event emitter — the session token still works.
+  client.on("tokens", (t) => {
+    try {
+      writeToken(tokenPath, { ...(readToken(tokenPath) ?? {}), ...t } as Record<string, unknown>);
+    } catch {
+      // Non-fatal: the in-memory credentials remain valid for this process.
+    }
+  });
 
   return {
     async getToken(): Promise<string | null> {
@@ -178,11 +168,15 @@ export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
   let clientSecret = opts.clientSecret ?? process.env.GSAB_CLIENT_SECRET;
   let refreshToken = opts.refreshToken ?? process.env.GSAB_REFRESH_TOKEN;
   const packed = opts.credentials ?? process.env.GSAB_CREDENTIALS;
-  if (packed && !(clientId && clientSecret && refreshToken)) {
+  // Never MIX the packed credential with split vars (a stale GSAB_CLIENT_ID paired with the
+  // packed secret fails in confusing ways). Explicit split options win; otherwise a complete
+  // packed credential is used whole, or the split trio is used whole.
+  const anyExplicitSplit = opts.clientId !== undefined || opts.clientSecret !== undefined || opts.refreshToken !== undefined;
+  if (packed && !anyExplicitSplit) {
     const c = unpackCredentials(packed);
-    clientId ??= c.client_id;
-    clientSecret ??= c.client_secret;
-    refreshToken ??= c.refresh_token;
+    clientId = c.client_id;
+    clientSecret = c.client_secret;
+    refreshToken = c.refresh_token;
   }
   if (!clientId || !clientSecret || !refreshToken) {
     const missing = [

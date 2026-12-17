@@ -6,5 +6,5 @@ export default defineConfig({
   dts: true,
   clean: true,
   platform: "neutral", // isomorphic: no Node-only globals baked in
-  deps: { neverBundle: [/^node:/] }, // the /node entry's builtins — external by design
+  external: [/^node:/], // the /node entry's builtins — external by design
 });
