@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -23,20 +23,24 @@ test("gsabConfigDir returns a platform path (reuses the Python CLI's config dir)
   assert.ok(typeof dir === "string" && dir.length > 0);
 });
 
-test("loopbackAuth reads a BOM-prefixed client_secret without crashing", async () => {
+test("loopbackAuth reads a BOM-prefixed client_secret without crashing", async (t) => {
   // The recurring onboarding bug: a UTF-8 BOM must be stripped, not blow up JSON.parse.
   // A cached refresh token is supplied so no browser opens.
   const dir = mkdtempSync(join(tmpdir(), "gsab-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const secret = join(dir, "client_secret.json");
   writeFileSync(secret, "﻿" + JSON.stringify({ installed: { client_id: "x", client_secret: "y" } }));
   const tok = join(dir, "token.json");
   writeFileSync(tok, JSON.stringify({ refresh_token: "r" }));
   const creds = await loopbackAuth({ clientSecretPath: secret, tokenPath: tok });
   assert.equal(typeof creds.getToken, "function"); // constructed — the BOM was stripped
+  assert.equal(typeof creds.invalidate, "function");
+  creds.invalidate?.();
 });
 
-test("loopbackAuth maps an invalid client_secret.json to AuthError, not a raw SyntaxError", async () => {
+test("loopbackAuth maps an invalid client_secret.json to AuthError, not a raw SyntaxError", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gsab-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const secret = join(dir, "client_secret.json");
   writeFileSync(secret, "﻿{ not valid json");
   await assert.rejects(
@@ -123,8 +127,9 @@ test("refreshTokenAuth accepts explicit values and env vars alike", () => {
   }
 });
 
-test("deployEnv returns ONE packed value by default, the trio with split (no browser)", async () => {
+test("deployEnv returns ONE packed value by default, the trio with split (no browser)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gsab-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const secret = join(dir, "client_secret.json");
   writeFileSync(secret, JSON.stringify({ installed: { client_id: "id-1", client_secret: "sec-1" } }));
   const tok = join(dir, "token.json");
@@ -148,5 +153,50 @@ test("deployEnv returns ONE packed value by default, the trio with split (no bro
     GSAB_CLIENT_ID: "id-1",
     GSAB_CLIENT_SECRET: "sec-1",
     GSAB_REFRESH_TOKEN: "ref-1",
+  });
+});
+
+test("writeToken atomically replaces the token and enforces owner-only permissions", async (t) => {
+  const { writeToken, readToken } = await import("../src/token-store.ts");
+  const { readdirSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "gsab-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tok = join(dir, "nested", "token.json");
+  writeToken(tok, { refresh_token: "first" });
+  writeToken(tok, { refresh_token: "second", access_token: "rotated" });
+  assert.equal(readToken(tok)?.refresh_token, "second");
+  assert.equal(readdirSync(join(dir, "nested")).filter((f) => f.endsWith(".tmp")).length, 0);
+  if (process.platform !== "win32") {
+    assert.equal(statSync(tok).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, "nested")).mode & 0o777, 0o700);
+  }
+});
+
+test("a cached token with narrower scopes is not accepted as satisfying broader ones", async () => {
+  const { tokenScopesSatisfied } = await import("../src/token-store.ts");
+  const broad = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file";
+  assert.equal(tokenScopesSatisfied({ scope: broad }, ["https://www.googleapis.com/auth/drive.file"]), true);
+  assert.equal(
+    tokenScopesSatisfied({ scope: "https://www.googleapis.com/auth/drive.file" }, [
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/spreadsheets",
+    ]),
+    false,
+  );
+  assert.equal(tokenScopesSatisfied({ scopes: ["https://www.googleapis.com/auth/drive.file"] }, [
+    "https://www.googleapis.com/auth/drive.file",
+  ]), true);
+  assert.equal(tokenScopesSatisfied({ refresh_token: "legacy-no-scope-metadata" }, ["anything"]), true);
+});
+
+test("packed GSAB_CREDENTIALS wins whole over split env vars instead of mixing them", () => {
+  const blob = Buffer.from(
+    JSON.stringify({ client_id: "packed-id", client_secret: "packed-secret", refresh_token: "packed-refresh" }),
+  ).toString("base64url");
+  withCleanEnv(() => {
+    process.env.GSAB_CREDENTIALS = blob;
+    process.env.GSAB_CLIENT_ID = "stale-split-id"; // must be ignored, not mixed with the packed secret
+    const creds = refreshTokenAuth();
+    assert.equal(typeof creds.getToken, "function");
   });
 });

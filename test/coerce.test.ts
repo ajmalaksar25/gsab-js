@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { coerceRows, fromCell, recordToRow, rowToRecord, toCell } from "../src/coerce.ts";
+import { coerceRows, fromCell, recordToRow, rowToRecord, toCell, valuesEqual } from "../src/coerce.ts";
 import { Schema } from "../src/schema.ts";
 
 const schema = new Schema({
@@ -51,4 +51,44 @@ test("recordToRow / rowToRecord round-trip in header order", () => {
 test("coerceRows parses JSON fields on the gviz read path", () => {
   const rows = coerceRows([{ id: 1, meta: '{"a":1}', name: "Ada" }], schema);
   assert.deepEqual(rows[0].meta, { a: 1 });
+});
+
+test("toCell writes DATE as YYYY-MM-DD and leaves DATETIME as an ISO datetime", () => {
+  assert.equal(toCell(new Date(Date.UTC(2024, 1, 3, 12, 30)), "date"), "2024-02-03");
+  assert.equal(toCell("2024-02-03T12:30:00Z", "date"), "2024-02-03");
+  assert.equal(toCell(new Date(Date.UTC(2024, 1, 3, 12, 30)), "datetime"), "2024-02-03T12:30:00.000Z");
+});
+
+test("fromCell boolean accepts true/false, 1/0 and yes/no case-insensitively", () => {
+  for (const v of ["true", "TRUE", "1", "yes", "Yes"]) assert.equal(fromCell(v, "boolean"), true, v);
+  for (const v of ["false", "FALSE", "0", "no", "NO"]) assert.equal(fromCell(v, "boolean"), false, v);
+});
+
+test("valuesEqual compares plain objects independent of key order", async () => {
+  const { valuesEqual } = await import("../src/coerce.ts");
+  assert.equal(valuesEqual({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 }), true);
+  assert.equal(valuesEqual({ a: [1, 2] }, { a: [2, 1] }), false); // array order still matters
+  assert.equal(valuesEqual({ a: 1 }, { a: 1, b: 2 }), false);
+});
+
+test("coerceRows parses gviz Date(...) literals with the 0-indexed month", () => {
+  const dateSchema = new Schema({
+    name: "events",
+    fields: {
+      day: { type: "date" },
+      at: { type: "datetime" },
+    },
+  });
+  const rows = coerceRows([
+    { day: "Date(2024,0,5)", at: "Date(2024,11,31,23,59,58)" },
+  ], dateSchema);
+  assert.equal(rows[0].day, "2024-01-05"); // month 0 -> January, not undefined/December
+  assert.equal(rows[0].at, "2024-12-31T23:59:58");
+});
+
+test("valuesEqual does not collapse distinct Date or RegExp instances", () => {
+  assert.equal(valuesEqual(new Date("2024-01-01"), new Date("2024-01-02")), false);
+  assert.equal(valuesEqual(new Date("2024-01-01"), {}), false);
+  assert.equal(valuesEqual(/a/, /b/), false);
+  assert.equal(valuesEqual([{ b: 2, a: 1 }], [{ a: 1, b: 2 }]), true);
 });

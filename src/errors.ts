@@ -1,8 +1,8 @@
 /** GSAB error hierarchy — every error subclasses GSABError, with a plain-language,
  *  actionable message (for people and LLM agents alike). Mirrors the Python package. */
 export class GSABError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = new.target.name;
   }
 }
@@ -14,9 +14,10 @@ export class QuotaExceededError extends GSABError {}
 export class ValidationError extends GSABError {}
 export class DuplicateKeyError extends GSABError {}
 export class APIError extends GSABError {}
+export class PolicyError extends GSABError {}
 
 /** Statuses worth retrying: rate limiting and transient server errors. */
-export const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+export const RETRYABLE_STATUSES: Set<number> = new Set([429, 500, 502, 503, 504]);
 
 /** Map an HTTP status (from Sheets, Drive or gviz) to the closest GSAB error. */
 export function errorForStatus(status: number, detail: string): GSABError {
@@ -27,7 +28,12 @@ export function errorForStatus(status: number, detail: string): GSABError {
     );
   }
   if (status === 403) {
-    if (low.includes("quota") || low.includes("rate limit") || low.includes("ratelimit")) {
+    if (
+      low.includes("quota") ||
+      low.includes("rate limit") ||
+      low.includes("ratelimit") ||
+      low.includes("user rate limit")
+    ) {
       return new QuotaExceededError(`Google API quota exceeded (${detail}). Wait, then retry.`);
     }
     return new PermissionDeniedError(

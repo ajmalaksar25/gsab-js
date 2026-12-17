@@ -36,7 +36,64 @@ export interface SchemaDef {
   fields: Record<string, FieldDef>;
 }
 
-export class Schema {
+type FieldValueMap = {
+  string: string;
+  date: string;
+  datetime: string;
+  integer: number;
+  float: number;
+  boolean: boolean;
+  json: unknown;
+};
+
+type ValueOf<F> = F extends { type: infer T }
+  ? T extends keyof FieldValueMap
+    ? FieldValueMap[T]
+    : unknown
+  : unknown;
+
+type IsRequiredField<F> = F extends { primaryKey: true }
+  ? true
+  : F extends { required: true }
+    ? true
+    : F extends { default: unknown }
+      ? true
+      : false;
+
+type IsDefaultedField<F> = F extends { default: unknown } ? true : false;
+
+type IsRequiredInsertField<F> = IsDefaultedField<F> extends true
+  ? false
+  : F extends { primaryKey: true }
+    ? true
+    : F extends { required: true }
+      ? true
+      : false;
+
+type InsertValue<F> = IsRequiredField<F> extends true ? ValueOf<F> : ValueOf<F> | null;
+
+/** Row shape inferred from a defineSchema() fields object. */
+export type InferRowFields<TFields extends Record<string, FieldDef>> = {
+  [K in keyof TFields as IsRequiredField<TFields[K]> extends true ? K : never]: ValueOf<TFields[K]>;
+} & {
+  [K in keyof TFields as IsRequiredField<TFields[K]> extends true ? never : K]: ValueOf<TFields[K]> | null;
+};
+
+/** Insert shape inferred from a defineSchema() fields object: required/primary-key fields
+ *  are required unless they carry a default; optional fields may be omitted or null. */
+export type InferInsertFields<TFields extends Record<string, FieldDef>> = {
+  [K in keyof TFields as IsRequiredInsertField<TFields[K]> extends true ? K : never]: ValueOf<TFields[K]>;
+} & {
+  [K in keyof TFields as IsRequiredInsertField<TFields[K]> extends true ? never : K]?: InsertValue<TFields[K]>;
+};
+
+/** The row type carried by a Schema returned from defineSchema() (plain Schema/records stay Row). */
+export type InferRow<S> = S extends Schema<infer TRow, infer _TInsert> ? TRow : Record<string, unknown>;
+
+/** The accepted insert/update row type carried by a Schema returned from defineSchema(). */
+export type InferInsert<S> = S extends Schema<infer _TRow, infer TInsert> ? TInsert : Record<string, unknown>;
+
+export class Schema<TRow extends Record<string, unknown> = Record<string, unknown>, TInsert extends Record<string, unknown> = TRow> {
   name: string;
   fields: Record<string, FieldDef>;
   fieldNames: string[];
@@ -47,6 +104,14 @@ export class Schema {
     this.name = def.name;
     this.fields = def.fields;
     this.fieldNames = Object.keys(def.fields);
+    const encrypted = this.fieldNames.filter((n) => def.fields[n].encrypted);
+    if (encrypted.length) {
+      throw new ValidationError(
+        `Field encryption is not yet supported in gsab-js (field(s): ${encrypted.join(", ")}). ` +
+          "Remove `encrypted: true` or use the Python gsab package, which implements encryption. " +
+          "Writing encrypted fields as plaintext would expose sensitive data.",
+      );
+    }
     const pks = this.fieldNames.filter((n) => def.fields[n].primaryKey);
     if (pks.length > 1) {
       throw new ValidationError(`A schema can have at most one primaryKey (got ${pks.join(", ")}).`);
@@ -56,6 +121,23 @@ export class Schema {
       (n) => def.fields[n].unique || def.fields[n].primaryKey,
     );
   }
+}
+
+/** Define a schema with compile-time row inference. Pass the result to `.sheet()` and
+ *  reads, writes, caches, and React hooks are typed without manual casts:
+ *
+ *      const users = defineSchema({ name: "users", fields: {
+ *        id: { type: "integer", primaryKey: true },
+ *        name: { type: "string", required: true },
+ *        plan: { type: "string", default: "free" },
+ *      }});
+ *      const db = connect(url).sheet(users); // read() rows are typed
+ */
+export function defineSchema<const TFields extends Record<string, FieldDef>>(def: {
+  name: string;
+  fields: TFields;
+}): Schema<InferRowFields<TFields>, InferInsertFields<TFields>> {
+  return new Schema(def) as Schema<InferRowFields<TFields>, InferInsertFields<TFields>>;
 }
 
 export function normalizeSchema(s: Schema | SchemaDef): Schema {

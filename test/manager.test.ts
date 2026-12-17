@@ -159,8 +159,13 @@ test("delete removes matching rows bottom-up via deleteDimension", async () => {
     const n = await db.delete({ plan: "free" }); // matches rows 2,3,4
     assert.equal(n, 3);
     const del = calls.find((c) => c.url.endsWith(`${SID}:batchUpdate`));
-    const starts = del!.body.requests.map((r: any) => r.deleteDimension.range.startIndex);
-    assert.deepEqual(starts, [3, 2, 1]); // descending: bottom-up, 0-based (sheet rows 4,3,2)
+    assert.deepEqual(del!.body.requests, [
+      {
+        deleteDimension: {
+          range: { sheetId: 0, dimension: "ROWS", startIndex: 1, endIndex: 4 },
+        },
+      },
+    ]); // contiguous sheet rows 2–4 coalesce into one bottom-up range
   } finally {
     restore();
   }
@@ -242,6 +247,98 @@ test("share creates an anyone permission (editor -> writer) and returns the URL"
     assert.equal(url, `https://docs.google.com/spreadsheets/d/${SID}/edit`);
     const perm = calls.find((c) => c.url.includes("/permissions") && c.method === "POST");
     assert.deepEqual(perm!.body, { type: "anyone", role: "writer" });
+  } finally {
+    restore();
+  }
+});
+
+test("delete coalesces contiguous groups but keeps non-contiguous groups separate, bottom-up", async () => {
+  const db = boundDb();
+  const grid = [
+    ["id", "name", "plan"],
+    ["1", "Ada", "free"],   // physical row 2
+    ["2", "Linus", "free"], // physical row 3
+    ["3", "Grace", "free"], // physical row 4
+    ["4", "Alan", "free"],  // physical row 5
+  ];
+  const { calls, restore } = installFetch(grid);
+  try {
+    assert.equal(await db.delete({ id: { $in: [1, 2, 4] } }), 3);
+    const del = calls.find((c) => c.url.endsWith(`${SID}:batchUpdate`))!;
+    const ranges = del.body.requests.map((r: any) => r.deleteDimension.range);
+    assert.deepEqual(ranges, [
+      { sheetId: 0, dimension: "ROWS", startIndex: 4, endIndex: 5 }, // row 5 first
+      { sheetId: 0, dimension: "ROWS", startIndex: 1, endIndex: 3 }, // coalesced rows 2–3
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+test("A1 ranges quote tab names with spaces and escape apostrophes", async () => {
+  const quotedSchema = new Schema({
+    name: "Team's Sheet",
+    fields: {
+      id: { type: "integer", primaryKey: true },
+      name: { type: "string", required: true },
+      plan: { type: "string", default: "free" },
+    },
+  });
+  const conn = new SheetConnection({ spreadsheetId: SID, auth: { getToken: async () => "TOK" } });
+  const db = conn.sheet(quotedSchema);
+  const { calls, restore } = installFetch();
+  try {
+    assert.equal(await db.update({ id: 1 }, { plan: "team" }), 1);
+    const batch = calls.find((c) => c.url.endsWith("/values:batchUpdate"))!;
+    assert.equal(batch.body.data[0].range, "'Team''s Sheet'!C2");
+    const gridRead = calls.find((c) => c.url.includes("/values/") && c.method === "GET")!;
+    assert.match(gridRead.url, /\/values\/'Team''s%20Sheet'/);
+  } finally {
+    restore();
+  }
+});
+
+test("bulkInsert chunks large appends at 500 rows per request", async () => {
+  const db = boundDb();
+  const { calls, restore } = installFetch();
+  try {
+    const records = Array.from({ length: 501 }, (_, i) => ({ id: i + 100, name: `User ${i}` }));
+    assert.equal(await db.bulkInsert(records), 501);
+    const appends = calls.filter((c) => c.url.includes(":append"));
+    assert.equal(appends.length, 2);
+    assert.equal(appends[0].body.values.length, 500);
+    assert.equal(appends[1].body.values.length, 1);
+    assert.equal(appends[1].body.values[0][0], 600); // order is preserved across chunks
+  } finally {
+    restore();
+  }
+});
+
+test("values:batchUpdate chunks large cell-write batches at 500 ranges", async () => {
+  const db = boundDb();
+  const grid = [
+    ["id", "name", "plan"],
+    ...Array.from({ length: 251 }, (_, i) => [String(i + 10), `User ${i}`, "free"]),
+  ];
+  const { calls, restore } = installFetch(grid);
+  try {
+    assert.equal(await db.update({ plan: "free" }, { name: "Updated", plan: "pro" }), 251);
+    const writes = calls.filter((c) => c.url.endsWith("/values:batchUpdate"));
+    assert.equal(writes.length, 2); // 251 rows x two changed cells = 502 ranges
+    assert.equal(writes[0].body.data.length, 500);
+    assert.equal(writes[1].body.data.length, 2);
+  } finally {
+    restore();
+  }
+});
+
+test("csvUrl includes the resolved tab gid after a delete metadata lookup", async () => {
+  const db = boundDb();
+  assert.equal(db.csvUrl.includes("gid="), false);
+  const { restore } = installFetch();
+  try {
+    assert.equal(await db.delete({ id: 1 }), 1);
+    assert.match(db.csvUrl, /format=csv&gid=0$/);
   } finally {
     restore();
   }

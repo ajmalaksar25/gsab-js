@@ -1,13 +1,18 @@
 ---
 name: gsab-js
-description: Use gsab-js — Google Sheets as a Backend for JavaScript/TypeScript (npm gsab-js). No-auth public reads in browser/Node, authed CRUD in Node, reactive cache, React useSheet hook, serverless deploy auth. Use when reading/writing Google Sheets from JS/TS, building a sheet-backed app or React UI, or deploying sheet writes to Vercel/serverless.
+description: Use gsab-js — Google Sheets as a Backend for JavaScript/TypeScript (npm gsab-js). Zero-dependency public reads and Edge auth, authed CRUD, bulkUpsert, typed schemas, Standard Schema validation, AccessPolicy guardrails, safe query builder, reactive cache, React useSheet/useQuery hooks, service-account and serverless deploy auth. Use when reading/writing Google Sheets from JS/TS, building a sheet-backed app, Edge worker, or React UI, or deploying sheet writes to Vercel/serverless.
 ---
 
 # gsab-js — Google Sheets as a Backend (JS/TS)
 
 `npm install gsab-js`. ESM + CJS, TypeScript types included, Node ≥18. Entry points:
-`gsab-js` (isomorphic core), `gsab-js/node` (auth, Node-only), `gsab-js/react` (hook;
-react ≥18 optional peer). Mirrors the Python `gsab` library (PyPI) — same schema/error model.
+`gsab-js` (isomorphic core + zero-dep auth), `gsab-js/auth` (auth-only), `gsab-js/node`
+(loopback auth/deploy helpers, Node-only), `gsab-js/react` (`useSheet`, `useQuery`; React ≥18
+optional peer). Mirrors the Python `gsab` library (PyPI) — same schema/error model.
+
+The core and `gsab-js/auth` are zero-dependency Web-standard code (`fetch` + Web Crypto) and
+run in browsers, Node, Cloudflare Workers, Vercel Edge, Deno Deploy, and Bun. The Google auth
+libraries used by `loopbackAuth()` are optional dependencies and lazy-loaded only there.
 
 ## Read a PUBLIC sheet — zero auth, works in the browser
 
@@ -15,26 +20,43 @@ react ≥18 optional peer). Mirrors the Python `gsab` library (PyPI) — same sc
 import { connect } from "gsab-js";
 const db = connect("<sheet url or id>").sheet();          // "anyone with link" sheet
 const rows = await db.read();                              // all rows, keyed by header
-const pro  = await db.read({ plan: "pro" });               // client-side filter ($gt/$lt/$ne ops too)
+const pro  = await db.read({ plan: "pro" });               // client-side filter
+const older = await db.read({ age: { $gte: 30 } });        // $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$contains/$regex
 const top  = await db.query("SELECT A, D ORDER BY D DESC LIMIT 10"); // server-side gviz SQL
 for await (const c of db.watch({ interval: 2000 })) { /* { added, updated, removed } */ }
 ```
 
-## Authed CRUD (Node)
+## Typed schemas
+
+```ts
+import { connect, defineSchema } from "gsab-js";
+const users = defineSchema({ name: "users", fields: {
+  id: { type: "integer", primaryKey: true },
+  name: { type: "string", required: true },
+  plan: { type: "string", default: "free" },
+  age: { type: "integer" },
+}});
+const db = connect("<sheet url or id>").sheet(users);
+const rows = await db.read();       // rows[0].id is number; age is number | null
+await db.insert({ id: 1, name: "Ada" });  // plan optional because defaulted
+await db.update({ id: { $gt: 0 } }, { plan: "pro" });
+```
+
+Plain object schemas, `new Schema(...)`, and schemaless `.sheet()` remain valid; untyped rows
+are `Record<string, unknown>`. `InferRow<typeof users>` and `InferInsert<typeof users>` are
+exported when a manual annotation is unavoidable.
+
+## Authed CRUD (Node local dev)
 
 ```js
 import { connect } from "gsab-js";
 import { loopbackAuth } from "gsab-js/node";               // browser opens ONCE, token cached
-const schema = { name: "users", fields: {
-  id: { type: "integer", primaryKey: true },
-  name: { type: "string", required: true },
-  plan: { type: "string", default: "free" },
-}};
-const db = connect({ auth: await loopbackAuth() }).sheet(schema);
+const db = connect({ auth: await loopbackAuth() }).sheet(users);
 const id = await db.createSheet("My App DB");              // or connect({ url/spreadsheetId, auth })
 await db.insert({ id: 1, name: "Ada" });
 await db.bulkInsert([{ id: 2, name: "Linus" }]);
 await db.upsert({ id: 1, plan: "team" });                  // insert-or-update on primary key
+await db.bulkUpsert([{ id: 2, name: "Linus" }, { id: 3, name: "Grace" }]);
 await db.update({ id: 1 }, { plan: "pro" });               // writes ONLY changed cells
 await db.delete({ id: 2 });
 const url = await db.share("reader");                      // "reader" | "commenter" | "writer"
@@ -42,19 +64,133 @@ const url = await db.share("reader");                      // "reader" | "commen
 
 `loopbackAuth()` reuses the Python CLI's bundled OAuth client — if it errors with "No OAuth
 client secrets", run `pip install gsab && gsab auth login` once (or pass `{clientSecretPath}`).
+Its Google libraries are optional dependencies; a missing-dependency error means install them
+(or don't use `--omit=optional`).
 
-## Server / serverless deploy (Vercel, CI)
+## Ergonomic reads, lookup helpers, and safe query builder
 
 ```js
-import { refreshTokenAuth } from "gsab-js/node";           // sync, module-scope safe
-const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(schema);
+await db.read({ active: true }, {
+  limit: 20, offset: 40,                    // limit: 0 => [], no network
+  sort: ["plan", "-age"],                   // "-" descends; nulls sort last
+  fields: ["id", "name"],                   // projection; a single string also works
+});
+await db.get(1);                            // primary-key lookup, null when absent
+await db.get("ada@x", { key: "email" });
+await db.findOne({ plan: "pro" });
+await db.count({ active: true });
+db.column("email");                         // A..Z, AA.. for a schema field
+
+const rows = await db.select("id", "name")
+  .where("age", ">=", 30)
+  .where("name", "contains", "ada")
+  .where("id", "in", [1, 2, 3])             // expands to safe OR equality (gviz has no IN)
+  .orderBy("age", true).limit(10).offset(0)
+  .run();
+const sql = db.select("id").where("plan", "=", "pro").toSql();
+```
+
+`select()` is the safe way to build server-side gviz SQL: field names become column letters
+and literals are typed/escaped. Operators: `= != < <= > >= contains starts_with ends_with in
+is_null is_not_null`. Unknown fields/operators, empty `in`, objects, NaN and Infinity throw
+`ValidationError` before any SQL reaches Google.
+
+## bulkUpsert + tab/spreadsheet lifecycle
+
+```js
+const counts = await db.bulkUpsert(records);       // { inserted, updated }; last key write wins
+await db.addTab();                                 // add this schema tab + header row
+await db.ensureTab();                              // reuse existing tab or add it
+await db.renameSheet("Production DB");             // spreadsheet title, not tab title
+await db.deleteSheet({ confirm: true });           // deletes the WHOLE spreadsheet, then unbinds
+```
+
+`bulkUpsert()` uses one read, chunked appends and chunked targeted per-cell batch updates;
+non-key `unique` conflicts are rejected before writing, including intra-batch duplicates.
+`deleteSheet()` uses Drive delete and falls back to clearing data rows on Drive scope /
+permission / configuration failure. It is never a delete-one-tab operation.
+
+## AccessPolicy guardrails
+
+```js
+import { AccessPolicy } from "gsab-js";
+const policy = new AccessPolicy({
+  readOnly: false,
+  allowedSheets: [spreadsheetId],
+  allowShare: true,
+  defaultShareRole: "reader",       // viewer/editor aliases canonicalize
+  maxShareRole: "commenter",
+  confirmDestructive: true,
+  onActivity: (event) => {},        // hook failures never break ops
+});
+const conn = connect({ spreadsheetId, auth, policy });
+const db = conn.sheet(users);                       // inherits conn policy
+const ro = conn.sheet(users, { policy: { readOnly: true } });
+```
+
+Read-only blocks every mutation; `allowedSheets` is enforced before network calls (ids created
+by that manager are exempt); share roles are capped; destructive ops need
+`delete(filters, { confirm: true })` / `deleteSheet({ confirm: true })`. Violations throw
+`PolicyError`. `policy.toJSON()` is the same snake_case JSON profile as Python gsab
+(`read_only`, `allowed_sheets`, `allow_share`, `default_share_role`, `max_share_role`,
+`confirm_destructive`). Use `AccessPolicy.fromJSON(textOrObject)` anywhere, or Node helpers
+`loadAccessPolicy(path)` / `saveAccessPolicy(policy, path)` from `gsab-js/node` (`onActivity`
+is never serialized).
+
+## Standard Schema v1 validators (Zod / Valibot / ArkType)
+
+```ts
+const db = connect(SHEET_URL).sheet(users, { validator: userValidator });
+// alias: { validate: userValidator }; later: withValidator(db, userValidator)
+```
+
+Any library implementing Standard Schema v1 (`~standard.version === 1`) works with zero
+validation dependency in gsab-js. Writes are validated and transformed values are written;
+reads are parsed and TypeScript infers the validator output. Issues map to `ValidationError`
+with paths. Sync and async validators work. The validator is additive: gsab's own schema
+required/type/unique checks still run first.
+
+## Server / serverless / Edge deploy
+
+```js
+import { connect, refreshTokenAuth } from "gsab-js";       // sync, module-scope safe
+// or "gsab-js/auth"; gsab-js/node re-exports it too
+const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(users);
 ```
 
 Reads the single `GSAB_CREDENTIALS` env var (or the `GSAB_CLIENT_ID` / `GSAB_CLIENT_SECRET` /
 `GSAB_REFRESH_TOKEN` trio). To mint it, run `npx gsab-js env` ONCE on the developer's machine
-(never in CI) and set the printed value in the host's secret store. To debug a deployment,
-run `npx gsab-js doctor` in that environment — it names what's missing and tests a real token
-refresh. Scope is drive.file (only gsab-created sheets); revocable at myaccount.google.com.
+(never in CI) and set the printed value in the host's secret store. `npx gsab-js env --split`
+prints the trio. To debug a deployment, run `npx gsab-js doctor` in that environment — it
+names what's missing and tests a real token refresh. Scope is drive.file (only gsab-created
+sheets); revocable at myaccount.google.com.
+
+## Service accounts
+
+```js
+import { serviceAccountAuth } from "gsab-js/auth";
+const auth = serviceAccountAuth({
+  key: process.env.GSAB_SERVICE_ACCOUNT_JSON,       // JSON string or parsed key object
+  scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+});
+```
+
+This signs RS256 JWTs with Web Crypto and exchanges them with `fetch`; no Node builtins or
+npm auth dependencies. Share the sheet with the service account's `client_email`.
+
+## Browser Google sign-in
+
+```js
+import { gisAuth } from "gsab-js/auth";
+const auth = gisAuth({
+  clientId: "<web oauth client id>",
+  scope: "https://www.googleapis.com/auth/spreadsheets",
+});
+// first auth.getToken() belongs in a click/user gesture; then pass auth to connect()
+```
+
+You can pass an initialized GIS token client as `{ client }`. Tokens are cached until 60s
+before expiry; concurrent requests share one GIS prompt.
 
 ## Reactive cache + React
 
@@ -68,23 +204,41 @@ await cache.start(); cache.all(); cache.get(1); cache.stop();
 ```
 
 ```jsx
-import { useSheet } from "gsab-js/react";
-const { rows, loading, error, cache, refresh } = useSheet(db, { key: "id" });
-// or useSheet(sharedCache) — many components, ONE poller. Generic: useSheet<User>(db).
+import { useQuery, useSheet } from "gsab-js/react";
+const { rows, loading, error, cache, refresh } = useSheet(db, {
+  key: "id",
+  enabled: isVisible,            // false skips fetching for conditional views
+});
+// or useSheet(sharedCache) — many components, ONE poller.
+
+const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
+  interval: 5000,
+  enabled: isVisible,
+});
+// useQuery returns { rows, loading, error, refresh } and polls reactive gviz SQL.
 ```
 
 ## Rules of thumb
 
 - Public-read tier needs NO keys — don't add API keys or OAuth for reads of public sheets.
-- Always give schemas a `primaryKey`; `upsert()` and cache/watch diffing key on it.
+- Prefer `defineSchema` and always give schemas a `primaryKey`; `upsert()` and cache/watch
+  diffing key on it.
+- Credentials are cached until 60s before expiry; concurrent refreshes are single-flight.
+  gsab-js invalidates and refreshes once after a 401 for idempotent requests.
 - `update()`/`upsert()` write per-cell: concurrent edits to different fields of a row are
   safe; a same-cell edit is last-write-wins (Sheets has no transactions or conditional writes).
+- Physical row indices are not stable identity. Concurrent row inserts above rows, concurrent
+  deletes, or manual edits in the Sheets UI shift positions. `unique`/`primaryKey` checks are
+  read-check-write, so concurrent inserts of the same new key can race.
+- Large bulk writes are chunked (500 rows/ranges/request); a part-way failure can leave
+  earlier chunks applied. `delete()` coalesces contiguous rows and deletes bottom-up.
+- Use `bulkUpsert()` for imports/sync jobs; use an `AccessPolicy` for agent-facing or
+  production managers, and require `confirmDestructive` anywhere deletes are possible.
 - Errors subclass `GSABError` (AuthError, ValidationError, DuplicateKeyError, NotFoundError,
-  PermissionDeniedError, QuotaExceededError, APIError) — messages state the fix; surface them.
+  PermissionDeniedError, QuotaExceededError, APIError, PolicyError) — messages state the fix; surface them.
 - Rate limits: ~60 reads+writes/min/user on Google's API. Poll at ≥2000ms; share one
   `createCache` rather than N pollers.
-- `watch()`, `createCache()`, `useSheet()` are Experimental; browser Google sign-in is not
-  shipped yet — browser tier is public-read-only, writes go through your server.
+- `watch()`, `createCache()`, `useSheet()`, and `useQuery()` are Experimental.
 
 Docs: https://gsab.ajmalaksar.com/docs/javascript (raw MD: /docs/javascript.md) ·
 live demo: https://gsab.ajmalaksar.com/demo · Python sibling: `pip install gsab`.
