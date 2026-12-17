@@ -258,12 +258,22 @@ function pemToDer(pem: string): Uint8Array {
   return base64UrlToBytes(body.replace(/\+/g, "-").replace(/\//g, "_"));
 }
 
-async function importPrivateKey(pem: string): Promise<CryptoKey> {
-  if (!globalThis.crypto?.subtle) {
-    throw new AuthError("Web Crypto (crypto.subtle) is unavailable in this runtime.");
+async function getSubtle(): Promise<SubtleCrypto> {
+  if (globalThis.crypto?.subtle) return globalThis.crypto.subtle;
+  // Node 18 exposes Web Crypto via node:crypto rather than globalThis.crypto.
+  // Keep the specifier dynamic so Edge bundlers never see a static node: import.
+  if (typeof process !== "undefined" && process.versions?.node) {
+    const specifier = ["node", "crypto"].join(":");
+    const mod = (await import(/* @vite-ignore */ specifier)) as { webcrypto?: { subtle?: SubtleCrypto } };
+    if (mod.webcrypto?.subtle) return mod.webcrypto.subtle;
   }
+  throw new AuthError("Web Crypto (crypto.subtle) is unavailable in this runtime.");
+}
+
+async function importPrivateKey(pem: string): Promise<CryptoKey> {
+  const subtle = await getSubtle();
   try {
-    return await crypto.subtle.importKey(
+    return await subtle.importKey(
       "pkcs8",
       pemToDer(pem) as BufferSource,
       { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
@@ -307,7 +317,8 @@ export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Creden
       }),
     );
     const unsigned = `${header}.${claims}`;
-    const signature = await crypto.subtle.sign(
+    const subtle = await getSubtle();
+    const signature = await subtle.sign(
       "RSASSA-PKCS1-v1_5",
       signingKey,
       new TextEncoder().encode(unsigned),

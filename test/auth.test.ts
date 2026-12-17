@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
 import { test } from "node:test";
+
+const subtle = globalThis.crypto?.subtle ?? webcrypto.subtle;
 
 import { gisAuth, refreshTokenAuth, serviceAccountAuth } from "../src/auth.ts";
 import type { GisTokenClient, GisTokenResponse } from "../src/auth.ts";
@@ -95,7 +98,7 @@ test("refreshTokenAuth maps token endpoint failures to AuthError", async () => {
 });
 
 async function rsaPemKeyPair() {
-  const pair = await crypto.subtle.generateKey(
+  const pair = await subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
       modulusLength: 2048,
@@ -105,7 +108,7 @@ async function rsaPemKeyPair() {
     true,
     ["sign", "verify"],
   );
-  const der = Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  const der = Buffer.from(await subtle.exportKey("pkcs8", pair.privateKey));
   const pem =
     "-----BEGIN PRIVATE KEY-----\n" +
     der.toString("base64").match(/.{1,64}/g)!.join("\n") +
@@ -143,7 +146,7 @@ test("serviceAccountAuth signs a valid RS256 JWT with Web Crypto and exchanges i
     assert.equal(claims.scope, "scope-one scope-two");
     assert.equal(claims.aud, "https://oauth2.googleapis.com/token");
     assert.equal(claims.exp - claims.iat, 3600);
-    const verified = await crypto.subtle.verify(
+    const verified = await subtle.verify(
       "RSASSA-PKCS1-v1_5",
       pair.publicKey,
       Buffer.from(signature64, "base64url"),
