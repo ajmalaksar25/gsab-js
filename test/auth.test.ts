@@ -235,3 +235,32 @@ test("gisAuth can initialize a token client from clientId/scope and surfaces GIS
   assert.equal(config.scope, "scope-a scope-b");
   await assert.rejects(() => auth.getToken(), /user closed the popup/);
 });
+
+test("gisAuth rejects and clears inflight when user closes popup (error_callback)", async () => {
+  let reqs = 0;
+  let capturedErrorCb: ((err: { type?: string }) => void) | undefined;
+  let capturedCb: ((resp: { access_token?: string; expires_in?: number }) => void) | undefined;
+  const fakeGoogle = {
+    accounts: {
+      oauth2: {
+        initTokenClient(cfg: { error_callback?: (err: { type?: string }) => void }) {
+          capturedErrorCb = cfg.error_callback;
+          return {
+            set callback(fn: (resp: { access_token?: string; expires_in?: number }) => void) {
+              capturedCb = fn;
+            },
+            requestAccessToken() {
+              reqs += 1;
+              if (reqs === 1) capturedErrorCb?.({ type: "popup_closed" });
+              else capturedCb?.({ access_token: "retry-ok", expires_in: 3600 });
+            },
+          };
+        },
+      },
+    },
+  };
+  const auth = gisAuth({ clientId: "cid", scope: "s", google: fakeGoogle });
+  await assert.rejects(() => auth.getToken(), /popup_closed/);
+  assert.equal(await auth.getToken(), "retry-ok");
+  assert.equal(reqs, 2);
+});

@@ -555,10 +555,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return gid;
   }
 
-  private async _sheetGid(token: string | null): Promise<number> {
+  private async _sheetGid(token: string | null, refresh = false): Promise<number> {
     const cacheKey = `${this._id}::${this._tab}`;
-    const cached = this._gidCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    if (!refresh) {
+      const cached = this._gidCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+    }
     const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`, this._api());
     const sheets: { properties?: { sheetId?: number; title?: string } }[] = meta.sheets || [];
     const match = sheets.find((s) => s.properties?.title === this._tab);
@@ -567,6 +569,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       this._gidCache.set(cacheKey, gid);
       return gid;
     }
+    this._gidCache.delete(cacheKey);
     const titles = sheets.map((s) => s.properties?.title).filter(Boolean).join(", ") || "(none)";
     throw new NotFoundError(
       `Tab '${this._tab}' not found in the spreadsheet (available tabs: ${titles}). ` +
@@ -600,38 +603,50 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
   }
 
-  /** Enforce unique/primaryKey on update(): one row may take a value no OTHER row holds;
-   *  writing one non-null unique value onto many rows can never succeed. */
+  /** Enforce unique/primaryKey on update() using per-row effective patches (handles both
+   *  uniform patches and row-specific Standard Schema validator transforms). */
   private _checkUpdateUnique(
     gridRows: { rowIndex: number; record: TRow }[],
-    matches: { rowIndex: number; record: TRow }[],
-    updates: Partial<TInsert>,
+    plannedByRow: Map<number, Row>,
   ): void {
     if (!this.schema?.uniqueFields.length) return;
     for (const field of this.schema.uniqueFields) {
-      if (!(field in updates)) continue;
-      const key = this._canonUnique(field, updates[field]);
-      if (key == null) continue; // clearing an optional unique column is allowed
-      if (matches.length > 1) {
-        throw new DuplicateKeyError(
-          `Cannot set unique field '${field}' to the same value on ${matches.length} rows.`,
-        );
+      const counts = new Map<string, number>();
+      const assignments: { rowIndex: number; canon: string; value: unknown }[] = [];
+      for (const [rowIndex, patch] of plannedByRow) {
+        if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+        const canon = this._canonUnique(field, patch[field]);
+        if (canon == null) continue; // clearing an optional unique column is allowed
+        counts.set(canon, (counts.get(canon) ?? 0) + 1);
+        assignments.push({ rowIndex, canon, value: patch[field] });
       }
-      const self = matches[0]?.rowIndex;
-      for (const row of gridRows) {
-        if (row.rowIndex === self) continue;
-        if (this._canonUnique(field, row.record[field]) === key) {
+      for (const [canon, count] of counts) {
+        if (count > 1) {
           throw new DuplicateKeyError(
-            `Duplicate value for unique field '${field}': ${JSON.stringify(updates[field])}.`,
+            `Cannot set unique field '${field}' to the same value on ${count} rows (${canon}).`,
           );
+        }
+      }
+      for (const { rowIndex, canon, value } of assignments) {
+        for (const row of gridRows) {
+          if (row.rowIndex === rowIndex) continue;
+          const otherPatch = plannedByRow.get(row.rowIndex);
+          const finalValue =
+            otherPatch && Object.prototype.hasOwnProperty.call(otherPatch, field)
+              ? otherPatch[field]
+              : row.record[field];
+          if (this._canonUnique(field, finalValue) === canon) {
+            throw new DuplicateKeyError(
+              `Duplicate value for unique field '${field}': ${JSON.stringify(value)}.`,
+            );
+          }
         }
       }
     }
   }
 
-  /** Enforce non-key unique fields for the batch against the post-upsert row states.
-   *  Assignments are tracked per target row, so a row updated away from a value does not
-   *  block a different row/insert from taking it — while pre-existing duplicates still do. */
+  /** Enforce EVERY unique/primaryKey field (including the lookup key, in case a validator
+   *  transformed it) against post-upsert final row states. */
   private _checkBulkUpsertUnique(
     gridRows: { rowIndex: number; record: TRow }[],
     plans: {
@@ -639,11 +654,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       updates: Map<number, Row>;
       insert?: Row;
     }[],
-    key: string,
   ): void {
     if (!this.schema?.uniqueFields.length) return;
-    const fields = this.schema.uniqueFields.filter((field) => field !== key);
-    if (!fields.length) return;
+    const fields = this.schema.uniqueFields;
 
     const updatesByRow = new Map<number, Row>();
     for (const plan of plans) {
@@ -658,31 +671,22 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }[] = [];
     for (const plan of plans) {
       for (const field of fields) {
-        let hasValue = false;
-        let value: unknown;
         if (plan.insert) {
-          hasValue = Object.prototype.hasOwnProperty.call(plan.insert, field);
-          value = plan.insert[field];
-        } else if (plan.matches.length) {
-          const firstChanges = plan.updates.get(plan.matches[0].rowIndex);
-          hasValue = Boolean(firstChanges && Object.prototype.hasOwnProperty.call(firstChanges, field));
-          value = firstChanges?.[field];
+          if (!Object.prototype.hasOwnProperty.call(plan.insert, field)) continue;
+          const value = plan.insert[field];
+          const canon = this._canonUnique(field, value);
+          if (canon == null) continue;
+          assignments.push({ field, canon, value, ownRows: new Set() });
+        } else {
+          for (const match of plan.matches) {
+            const changes = plan.updates.get(match.rowIndex);
+            if (!changes || !Object.prototype.hasOwnProperty.call(changes, field)) continue;
+            const value = changes[field];
+            const canon = this._canonUnique(field, value);
+            if (canon == null) continue;
+            assignments.push({ field, canon, value, ownRows: new Set([match.rowIndex]) });
+          }
         }
-        if (!hasValue) continue;
-        const canon = this._canonUnique(field, value);
-        if (canon == null) continue;
-        if (plan.matches.length > 1) {
-          throw new DuplicateKeyError(
-            `Cannot set unique field '${field}' to the same value on ${plan.matches.length} rows. ` +
-              "Resolve the duplicate key rows first.",
-          );
-        }
-        assignments.push({
-          field,
-          canon,
-          value,
-          ownRows: new Set(plan.matches.map((row) => row.rowIndex)),
-        });
       }
     }
 
@@ -805,7 +809,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       this._assertRecord(input, `bulkInsert() record ${i + 1}`);
       const withDefaults = (this.schema ? applyDefaults(this.schema, input) : { ...input }) as TInsert;
       if (this.schema) validateRecord(this.schema, withDefaults);
-      prepared.push((await this._validateStandard(withDefaults, `insert record ${i + 1}`)) as TInsert);
+      const parsed = (await this._validateStandard(withDefaults, `insert record ${i + 1}`)) as TInsert;
+      if (this.schema && this.validator) validateRecord(this.schema, parsed);
+      prepared.push(parsed);
     }
     let headers: string[];
     if (this.schema?.uniqueFields.length) {
@@ -846,7 +852,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     if (!matches.length) return 0;
 
     const writes: { range: string; values: (string | number | boolean)[][] }[] = [];
-    let effectiveUpdates = updates;
+    const plannedByRow = new Map<number, Row>();
     for (let i = 0; i < matches.length; i++) {
       const match = matches[i];
       let writeUpdates = { ...updates } as Row;
@@ -858,11 +864,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
             .filter((f) => f in parsed)
             .map((f) => [f, parsed[f]]),
         );
+        if (this.schema) validateRecord(this.schema, writeUpdates, true);
       }
-      if (i === 0) effectiveUpdates = writeUpdates as Partial<TInsert>;
+      plannedByRow.set(match.rowIndex, writeUpdates);
       writes.push(...this._cellWrites(grid.headers, match.rowIndex, writeUpdates as Partial<TInsert>));
     }
-    this._checkUpdateUnique(grid.rows, matches, effectiveUpdates);
+    this._checkUpdateUnique(grid.rows, plannedByRow);
     // Write only the changed cells (not the whole row) so concurrent edits to different
     // fields of the same row don't clobber each other.
     if (writes.length) await this._batchWrite(token, writes);
@@ -885,7 +892,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     const grid = await this._grid(token);
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
     if (!matches.length) return 0;
-    const gid = await this._sheetGid(token);
+    // Always resolve the live tab gid before destructive row deletion so a tab
+    // renamed/replaced in Google Sheets never deletes rows from the wrong tab.
+    const gid = await this._sheetGid(token, true);
     // Coalesce contiguous physical rows into one deleteDimension range. Groups are still
     // applied bottom-up so removing an upper range cannot shift a lower range's indices.
     const sorted = matches.map((m) => m.rowIndex).sort((a, b) => a - b);
@@ -909,7 +918,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Insert, or update the row whose key matches (default key = the schema's primaryKey). */
   async upsert(data: TInsert, opts: { key?: string } = {}): Promise<"inserted" | "updated"> {
-    const result = await this._bulkUpsert([data], opts, "upsert()");
+    const result = await this._bulkUpsert([data], opts, "upsert()", true);
     return result.updated ? "updated" : "inserted";
   }
 
@@ -919,13 +928,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     records: TInsert[],
     opts: { key?: string } = {},
   ): Promise<{ inserted: number; updated: number }> {
-    return this._bulkUpsert(records, opts, "bulkUpsert()");
+    return this._bulkUpsert(records, opts, "bulkUpsert()", false);
   }
 
   private async _bulkUpsert(
     records: TInsert[],
     opts: { key?: string },
     opLabel: string,
+    firstOnly: boolean,
   ): Promise<{ inserted: number; updated: number }> {
     this._requireSheet();
     this.policy.ensureWritable("upsert");
@@ -976,7 +986,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     let updatedRows = 0;
 
     for (const [matchId, { record }] of deduped) {
-      const matches = byKey.get(matchId) ?? [];
+      const allMatches = byKey.get(matchId) ?? [];
+      const matches = firstOnly && allMatches.length ? [allMatches[0]] : allMatches;
       if (matches.length) {
         const updates = new Map<number, Row>();
         for (const match of matches) {
@@ -991,6 +1002,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
                 .filter((f) => f in parsed)
                 .map((f) => [f, parsed[f]]),
             );
+            if (this.schema) validateRecord(this.schema, changes, true);
           }
           updates.set(match.rowIndex, changes);
           updateData.push(...this._cellWrites(grid.headers, match.rowIndex, changes as Partial<TInsert>));
@@ -1001,19 +1013,22 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         const prepared = (this.schema ? applyDefaults(this.schema, record) : { ...record }) as TInsert;
         if (this.schema) validateRecord(this.schema, prepared);
         const parsed = (await this._validateStandard(prepared, "bulkUpsert insert record")) as TInsert;
+        if (this.schema && this.validator) validateRecord(this.schema, parsed);
         toAppend.push(parsed);
         plans.push({ matches, updates: new Map(), insert: { ...parsed } });
       }
     }
 
-    this._checkBulkUpsertUnique(grid.rows, plans, key);
+    this._checkBulkUpsertUnique(grid.rows, plans);
+    // Apply addressed cell updates BEFORE row-inserting appends so a sheet with blank spacer
+    // rows never shifts pending update coordinates.
+    if (updateData.length) await this._batchWrite(token, updateData);
     if (toAppend.length) {
       await this._append(
         token,
         toAppend.map((r) => recordToRow(r, grid.headers, this.schema)),
       );
     }
-    if (updateData.length) await this._batchWrite(token, updateData);
     const result = { inserted: toAppend.length, updated: updatedRows };
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;

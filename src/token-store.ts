@@ -15,9 +15,6 @@ export function readToken(path: string): Record<string, unknown> | null {
 export function writeToken(path: string, creds: Record<string, unknown>): void {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // Reassert on POSIX — mkdir's mode only applies to directories it creates.
-  // (On Windows, Node ignores POSIX mode — the token rests under the LOCALAPPDATA directory ACL.)
-  if (process.platform !== "win32") chmodSync(dir, 0o700);
   // Atomic write: a concurrent reader never sees a truncated token file.
   const tmp = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
   try {

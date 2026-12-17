@@ -369,9 +369,15 @@ export interface GisTokenResponse {
   [key: string]: unknown;
 }
 
+export interface GisErrorResponse {
+  type?: string;
+  message?: string;
+}
+
 /** The small surface of a Google Identity Services token client gsab needs. */
 export interface GisTokenClient {
   callback?: (response: GisTokenResponse) => void;
+  error_callback?: (error: GisErrorResponse) => void;
   requestAccessToken(overrides?: Record<string, unknown>): void;
 }
 
@@ -391,6 +397,7 @@ export interface GisAuthOptions {
  *  access token until 60 seconds before expiry, and coalesces concurrent token requests.
  *  The first token request must normally happen in a user gesture, as required by GIS. */
 export function gisAuth(opts: GisAuthOptions): Credentials {
+  let activeErrorHandler: ((err: GisErrorResponse) => void) | undefined;
   let client = opts.client;
   if (!client) {
     const google = opts.google ?? (globalThis as any).google;
@@ -404,6 +411,7 @@ export function gisAuth(opts: GisAuthOptions): Credentials {
       client_id: opts.clientId,
       scope,
       callback: () => {},
+      error_callback: (err: GisErrorResponse) => activeErrorHandler?.(err),
     }) as GisTokenClient;
   }
 
@@ -415,6 +423,12 @@ export function gisAuth(opts: GisAuthOptions): Credentials {
   const requestToken = (): Promise<string> => {
     const gen = generation;
     inflight ??= new Promise<string>((resolve, reject) => {
+      const failPopup = (err: GisErrorResponse) => {
+        const detail = err?.message || err?.type || "sign-in popup closed";
+        reject(new AuthError(`Google sign-in aborted (${detail}).`));
+      };
+      activeErrorHandler = failPopup;
+      client!.error_callback = failPopup;
       client!.callback = (response) => {
         if (response.error || !response.access_token) {
           reject(
@@ -436,7 +450,10 @@ export function gisAuth(opts: GisAuthOptions): Credentials {
       } catch (e) {
         reject(new AuthError(`Google sign-in could not start (${(e as Error).message}).`, { cause: e }));
       }
-    }).finally(() => (inflight = undefined));
+    }).finally(() => {
+      activeErrorHandler = undefined;
+      inflight = undefined;
+    });
     return inflight;
   };
 

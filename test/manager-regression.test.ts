@@ -196,17 +196,18 @@ test("_sheetGid throws NotFoundError instead of falling back to the first tab", 
   }
 });
 
-test("_sheetGid caches the resolved gid per spreadsheet tab", async () => {
+test("_sheetGid refreshes live gid on destructive delete so renamed tabs cannot be hit", async () => {
   const { calls, restore } = installFetch();
   try {
     const manager = db();
     assert.equal(await manager.delete({ id: 1 }), 1);
     assert.equal(await manager.delete({ id: 1 }), 1);
     const metadataReads = calls.filter((c) => c.url.includes("?fields=sheets.properties"));
-    assert.equal(metadataReads.length, 1);
+    assert.equal(metadataReads.length, 2);
     const deletes = calls.filter((c) => c.url.endsWith(`${SID}:batchUpdate`));
     assert.equal(deletes.length, 2);
     assert.equal(deletes[0].body.requests[0].deleteDimension.range.sheetId, 42);
+    assert.ok(manager.csvUrl.includes("gid=42"));
   } finally {
     restore();
   }
