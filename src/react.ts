@@ -1,24 +1,4 @@
-/** React bindings — a live sheet as a hook, built on `createCache()`.
- *
- *      import { connect } from "gsab-js";
- *      import { useSheet } from "gsab-js/react";
- *
- *      const db = connect(SHEET_URL).sheet();          // module scope
- *      function Users() {
- *        const { rows, loading, error } = useSheet(db, { key: "id" });
- *        if (loading) return <Spinner />;
- *        return <ul>{rows.map((r) => <li key={String(r.id)}>{String(r.name)}</li>)}</ul>;
- *      }
- *
- *  Passing a SheetManager gives the component its own poller (started on mount, stopped on
- *  unmount). To share ONE poller across many components, create the cache yourself and pass
- *  it in — a never-started cache is started for you (and left running); one you stopped
- *  stays stopped, and the hook never stops a cache it didn't create:
- *
- *      const cache = createCache(db, { key: "id" });   // app level / context
- *      useSheet(cache);
- *
- *  Experimental — same polling envelope as `createCache()`. */
+/** React bindings for live sheets and reactive gviz queries. */
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -28,8 +8,7 @@ import type { CacheOptions } from "./cache";
 import type { Row, SheetManager } from "./manager";
 
 export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TRow> {
-  /** Rows already available from SSR/initial render. They render immediately (loading=false)
-   *  and are replaced by the first live snapshot. */
+  /** SSR/initial rows rendered immediately and replaced by the first live snapshot. */
   initialData?: TRow[];
   /** Set false to skip starting/fetching (for conditional queries). Defaults to true. */
   enabled?: boolean;
@@ -40,8 +19,7 @@ export interface UseSheetResult<T extends Row = Row> {
   rows: T[];
   /** True until the initial snapshot has loaded. */
   loading: boolean;
-  /** The last poll error, or undefined. Cleared by the next successful poll; if the
-   *  INITIAL load failed there is no next poll — `refresh()` retries and restarts it. */
+  /** Last poll error; cleared by the next successful poll or manual retry. */
   error: unknown;
   /** The underlying cache — escape hatch for `get()`, `on()`, `size`, … */
   cache: SheetCache<T>;
@@ -59,8 +37,7 @@ interface Store<TRow extends Row = Row> {
   refresh: () => Promise<void>;
 }
 
-/** Serialize option values for dependency keys: objects key-order-insensitively, and RegExp
- *  by source+flags — never collapsing every regex to "{}". */
+/** Serialize option values for dependency keys, including object key order and RegExp identity. */
 function serializeForDeps(v: unknown): string {
   if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
   if (v instanceof Date) return `Date(${v.toISOString()})`;
@@ -174,11 +151,7 @@ function makeStore<TRow extends Row>(
   };
 }
 
-/** Subscribe a component to a sheet's live rows. See the module docs above.
- *
- *  `source` — a SheetManager (`connect(url).sheet()`; the hook owns the poller) or a shared
- *  SheetCache (`createCache(...)`; the hook only subscribes). `opts` applies when a manager
- *  is passed; `opts.filters` is compared by value (RegExp included), so an inline literal is fine. */
+/** Subscribe a component to a SheetManager or shared SheetCache's live rows. */
 export function useSheet<T extends Row = Row>(
   source: SheetManager<T, any> | SheetCache<T>,
   opts: UseSheetOptions<T> = {},
@@ -219,9 +192,7 @@ export interface UseQueryResult<TRow extends Row = Row> {
   refresh: () => Promise<void>;
 }
 
-/** Subscribe a component to a reactive server-side gviz SQL query. The query runs on mount
- *  and then every `interval` ms while enabled; `refresh()` runs it manually. Unlike read(),
- *  gviz SQL columns are referenced by letter (`SELECT A, D WHERE ...`). */
+/** Subscribe a component to a reactive server-side gviz SQL query. */
 export function useQuery<TRow extends Row = Row>(
   manager: Pick<SheetManager<any, any>, "query">,
   sql: string,

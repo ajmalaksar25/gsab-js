@@ -1,12 +1,4 @@
-/** gsab — Google Sheets as a Backend (JavaScript / TypeScript client).
- *
- *  No-auth public read tier (browser + Node):
- *      import { connect } from "gsab-js";
- *      const db = connect("https://docs.google.com/spreadsheets/d/<ID>/edit").sheet();
- *      const rows = await db.read({ plan: "pro" });
- *      const top  = await db.query("SELECT A, D ORDER BY D DESC LIMIT 10");
- *      for await (const change of db.watch()) console.log(change);
- */
+/** Google Sheets as a Backend — JavaScript/TypeScript client. */
 export { SheetConnection, parseSheetId, PUBLIC } from "./connection";
 export type { ConnectOptions, Credentials, SheetOptions } from "./connection";
 export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";
@@ -61,9 +53,7 @@ export {
 import { SheetConnection } from "./connection";
 import type { ConnectOptions } from "./connection";
 
-/** Open a connection to a spreadsheet.
- *  Pass a URL/id string for a public read, or `{spreadsheetId | url, auth}` for
- *  authenticated access. Call `.sheet(schema?)` on the result to get a SheetManager. */
+/** Open a spreadsheet connection from a URL/id or options. */
 export function connect(opts: string | ConnectOptions): SheetConnection {
   return new SheetConnection(opts);
 }

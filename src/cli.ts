@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-/** `npx gsab-js <command>` — deploy-setup helpers.
- *
- *  env [--split]   sign in once (browser, cached after) and print the env var(s) a server
- *                  needs for refreshTokenAuth(). Default: one GSAB_CREDENTIALS value.
- *  doctor          check THIS environment's deploy credentials end-to-end (presence + a
- *                  real token refresh). Exit 0 = writes will work. */
+/** `npx gsab-js` deploy-setup CLI. */
 import { deployEnv, refreshTokenAuth } from "./node";
 
 const cmd = process.argv[2];

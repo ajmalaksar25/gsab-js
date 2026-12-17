@@ -1,7 +1,4 @@
-/** Injection-safe server-side query construction over gviz.
- *
- *  Field names are never interpolated: they are translated through SheetManager.column().
- *  Values are emitted as typed, escaped Google Visualization Query Language literals. */
+/** Injection-safe server-side gviz query construction. */
 import { ValidationError } from "./errors";
 import { FieldType } from "./schema";
 import type { Row, SheetManager } from "./manager";
@@ -53,9 +50,7 @@ function expandExponent(text: string): string {
   return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
-/** Format one JavaScript value as a safely escaped gviz literal. Strings escape both
- *  backslashes and quotes; non-finite numbers and unsupported objects are rejected
- *  rather than interpolated into a query. */
+/** Format one JavaScript value as a safely escaped gviz literal. */
 export function formatGvizLiteral(value: unknown): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "string") return quoteString(value);

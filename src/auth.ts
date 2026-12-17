@@ -1,8 +1,4 @@
-/** Zero-dependency authentication for Edge runtimes, browsers, servers, and Node.
- *
- *  Everything in this module uses only Web standards (`fetch`, `crypto.subtle`, `atob`) —
- *  no Node builtins and no npm auth dependencies — so it runs on Cloudflare Workers,
- *  Vercel Edge, Deno Deploy, Bun, and Node ≥18. */
+/** Zero-dependency authentication using only Web standards, for browsers, Edge runtimes, and Node. */
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 
@@ -71,21 +67,21 @@ interface TokenResponse {
   error_description?: string;
 }
 
-async function postTokenRequest(params: Record<string, string>, what: string): Promise<{
-  token: string;
-  expiresAt: number;
-}> {
+async function postTokenRequest(
+  params: Record<string, string>,
+  what: string,
+  tokenUri = TOKEN_URI,
+  networkAction = "refreshing Google credentials",
+): Promise<{ token: string; expiresAt: number }> {
   let resp: Response;
   try {
-    resp = await fetch(TOKEN_URI, {
+    resp = await fetch(tokenUri, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params),
     });
   } catch (e) {
-    throw new AuthError(`Network error while refreshing Google credentials (${(e as Error).message}).`, {
-      cause: e,
-    });
+    throw new AuthError(`Network error while ${networkAction} (${(e as Error).message}).`, { cause: e });
   }
   let body: TokenResponse = {};
   try {
@@ -106,8 +102,7 @@ async function postTokenRequest(params: Record<string, string>, what: string): P
   };
 }
 
-/** Shared expiry-aware token cache with single-flight refresh coalescing. `invalidate()`
- *  also invalidates a refresh currently in flight (so its result is not cached). */
+/** Expiry-aware token cache with single-flight refresh; invalidate() also voids an in-flight refresh. */
 class TokenCache {
   private token: string | null = null;
   private expiresAt = 0;
@@ -158,11 +153,7 @@ export interface RefreshTokenOptions {
   credentials?: string;
 }
 
-/** Credentials from a long-lived OAuth refresh token — for servers and Edge runtimes where
- *  a browser sign-in isn't possible. Reads the single GSAB_CREDENTIALS env var (printed by
- *  `npx gsab-js env`), or the GSAB_CLIENT_ID / GSAB_CLIENT_SECRET / GSAB_REFRESH_TOKEN trio,
- *  unless values are passed explicitly. Pure Web `fetch` — no Node builtins or dependencies.
- *  Synchronous — safe at module scope. */
+/** Refresh-token credentials for servers and Edge runtimes; reads GSAB_CREDENTIALS or the split env trio. */
 export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
   let clientId = opts.clientId ?? env("GSAB_CLIENT_ID");
   let clientSecret = opts.clientSecret ?? env("GSAB_CLIENT_SECRET");
@@ -264,7 +255,7 @@ async function getSubtle(): Promise<SubtleCrypto> {
   // Keep the specifier dynamic so Edge bundlers never see a static node: import.
   if (typeof process !== "undefined" && process.versions?.node) {
     const specifier = ["node", "crypto"].join(":");
-    const mod = (await import(/* @vite-ignore */ specifier)) as { webcrypto?: { subtle?: SubtleCrypto } };
+    const mod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ specifier)) as { webcrypto?: { subtle?: SubtleCrypto } };
     if (mod.webcrypto?.subtle) return mod.webcrypto.subtle;
   }
   throw new AuthError("Web Crypto (crypto.subtle) is unavailable in this runtime.");
@@ -288,10 +279,7 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
   }
 }
 
-/** Service-account credentials signed with Web Crypto RS256 JWTs and exchanged over Web
- *  `fetch` — zero Node builtins and zero npm dependencies, suitable for Edge runtimes.
- *  Access tokens are cached until 60 seconds before expiry and concurrent refreshes share
- *  one token request. */
+/** Zero-dependency service-account credentials using Web Crypto RS256 JWTs and Web fetch. */
 export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Credentials {
   const keyInput = opts.key ?? opts.serviceAccount ?? env("GSAB_SERVICE_ACCOUNT_JSON");
   const key = parseServiceAccountKey(keyInput);
@@ -324,35 +312,12 @@ export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Creden
       new TextEncoder().encode(unsigned),
     );
     const assertion = `${unsigned}.${bytesToBase64Url(new Uint8Array(signature))}`;
-    let resp: Response;
-    try {
-      resp = await fetch(tokenUri, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: JWT_GRANT, assertion }),
-      });
-    } catch (e) {
-      throw new AuthError(`Network error while exchanging the service-account JWT (${(e as Error).message}).`, {
-        cause: e,
-      });
-    }
-    let body: TokenResponse = {};
-    try {
-      body = (await resp.json()) as TokenResponse;
-    } catch {
-      // Handled by the generic failure below.
-    }
-    if (!resp.ok || !body.access_token) {
-      const detail = body.error_description || body.error || resp.statusText || "no access token returned";
-      throw new AuthError(
-        `Google service-account token exchange failed (${detail}). Check the key, service-account access, and scopes.`,
-      );
-    }
-    const expiresIn = Number(body.expires_in ?? 3600);
-    return {
-      token: body.access_token,
-      expiresAt: Date.now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000,
-    };
+    return postTokenRequest(
+      { grant_type: JWT_GRANT, assertion },
+      "service-account token exchange",
+      tokenUri,
+      "exchanging the service-account JWT",
+    );
   });
 
   return {
@@ -392,10 +357,7 @@ export interface GisAuthOptions {
   prompt?: string;
 }
 
-/** Browser Google Identity Services auth. Wraps a token client (or creates one from
- *  `clientId` + `scope` using global `google.accounts.oauth2.initTokenClient`), caches the
- *  access token until 60 seconds before expiry, and coalesces concurrent token requests.
- *  The first token request must normally happen in a user gesture, as required by GIS. */
+/** Browser Google Identity Services auth with token caching and request coalescing. */
 export function gisAuth(opts: GisAuthOptions): Credentials {
   let activeErrorHandler: ((err: GisErrorResponse) => void) | undefined;
   let client = opts.client;

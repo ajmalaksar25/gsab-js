@@ -3,17 +3,10 @@
  *  Pushes filtering / sorting / aggregation to Google's servers (a SQL subset) instead
  *  of fetching every row. On a PUBLIC sheet this needs no auth and works cross-origin in
  *  the browser; on a private sheet, pass an OAuth access token. */
-import {
-  AuthError,
-  ConnectionError,
-  errorForStatus,
-  PermissionDeniedError,
-  RETRYABLE_STATUSES,
-  ValidationError,
-} from "./errors";
+import { AuthError, PermissionDeniedError, ValidationError } from "./errors";
 import type { Credentials } from "./connection";
 import type { Row } from "./manager";
-import { backoffDelay, drainBody, requestSignal, retryAfterMs, sleep } from "./util";
+import { fetchWithRetry } from "./http";
 
 const GVIZ = (id: string) => `https://docs.google.com/spreadsheets/d/${id}/gviz/tq`;
 
@@ -117,71 +110,21 @@ export interface GvizOptions {
   auth?: Credentials;
 }
 
-function isRateLimitError(text: string): boolean {
-  const low = text.toLowerCase();
-  return low.includes("ratelimitexceeded") || low.includes("userratelimitexceeded");
+/** Execute a gviz query, retrying transient failures and mapping final failures to GSAB errors. */
+export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
+  const resp = await fetchWithRetry(buildGvizUrl(id, sql, opts.sheet), {
+    token: opts.token,
+    auth: opts.auth,
+    retries: opts.retries,
+    baseDelay: opts.baseDelay,
+    timeout: opts.timeout,
+    signal: opts.signal,
+    networkError: (e) =>
+      `Network error running query (${(e as Error).message}). Check your connection and try again.`,
+  });
+  return parseGvizResponse(await resp.text(), opts.dropUnlabeled, {
+    redirected: resp.redirected,
+    url: resp.url,
+  });
 }
 
-/** Execute a gviz query, retrying transient failures (429/5xx, dropped connections) with
- *  backoff, and mapping a final failure to a friendly GSAB error. */
-export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
-  const { sheet, retries = 4, baseDelay = 500, timeout = 30000, signal, auth } = opts;
-  let token = opts.token;
-  let refreshedUnauthorized = false;
-  const url = buildGvizUrl(id, sql, sheet);
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    let resp: Response;
-    const linked = requestSignal(timeout, signal);
-    try {
-      resp = await fetch(url, { headers, signal: linked.signal });
-    } catch (e) {
-      linked.cleanup();
-      if (signal?.aborted) throw e;
-      if (attempt < retries) {
-        await sleep(backoffDelay(baseDelay, attempt), signal);
-        continue;
-      }
-      throw new ConnectionError(
-        `Network error running query (${(e as Error).message}). Check your connection and try again.`,
-        { cause: e },
-      );
-    }
-    linked.cleanup();
-    if (resp.status === 401 && !refreshedUnauthorized && auth?.invalidate) {
-      refreshedUnauthorized = true;
-      auth.invalidate();
-      const fresh = await auth.getToken();
-      if (fresh && fresh !== token) {
-        await drainBody(resp);
-        token = fresh;
-        attempt -= 1; // the unauthorized attempt doesn't consume the transient-retry budget
-        continue;
-      }
-    }
-    if (resp.status >= 400) {
-      let text: string | undefined;
-      if (RETRYABLE_STATUSES.has(resp.status) && attempt < retries) {
-        await drainBody(resp);
-        await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
-        continue;
-      }
-      if (resp.status === 403) {
-        text = (await resp.text()).slice(0, 200).trim();
-        if (isRateLimitError(text) && attempt < retries) {
-          await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
-          continue;
-        }
-      }
-      text ??= (await resp.text()).slice(0, 200).trim();
-      throw errorForStatus(resp.status, text || resp.statusText);
-    }
-    return parseGvizResponse(await resp.text(), opts.dropUnlabeled, {
-      redirected: resp.redirected,
-      url: resp.url,
-    });
-  }
-  throw new ConnectionError("Query failed after retries.");
-}

@@ -1,24 +1,4 @@
-/** Node authentication — loopback OAuth via the optional `@google-cloud/local-auth` /
- *  `google-auth-library` pair (parity with the Python `gsab auth login`). Node-only;
- *  exported as the `gsab-js/node` subpath so browser and Edge bundles never pull in Node
- *  builtins. Server/Edge auth (`refreshTokenAuth`, `serviceAccountAuth`) is zero-dependency
- *  and is re-exported here for convenience.
- *
- *  On your machine (opens a browser once, then reuses the cached token):
- *
- *      import { connect } from "gsab-js";
- *      import { loopbackAuth } from "gsab-js/node";
- *      const db = connect({ url, auth: await loopbackAuth() }).sheet(schema);
- *      await db.insert({ id: 1, name: "Ada" });
- *
- *  On a server (Vercel / serverless / CI — no browser, no filesystem cache): print your
- *  credentials once with `deployEnv()`, set `GSAB_CREDENTIALS` as an env var, and use
- *  `refreshTokenAuth()`:
- *
- *      node --input-type=module -e "console.log(await (await import('gsab-js/node')).deployEnv())"
- *      // → { GSAB_CREDENTIALS }
- *
- *      const db = connect({ spreadsheetId, auth: refreshTokenAuth() }).sheet(schema); */
+/** Node-only loopback OAuth and deploy credential helpers. */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -57,8 +37,7 @@ export interface LoopbackOptions {
   scopes?: string[];
 }
 
-/** The gsab config dir the Python CLI uses (platformdirs user-data dir), so the JS client
- *  reuses the same bundled OAuth client instead of needing its own. */
+/** Return the Python gsab CLI config dir reused by this client. */
 export function gsabConfigDir(): string {
   if (process.platform === "win32") {
     return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "gsab", "gsab");
@@ -108,12 +87,7 @@ async function loadLoopbackDeps(): Promise<{
   }
 }
 
-/** Sign in with Google via the loopback flow and return reusable `Credentials`.
- *
- *  Reuses the bundled OAuth client the Python CLI installed (so no Cloud project is needed)
- *  and caches the refresh token, so only the first call opens a browser. The Google auth
- *  libraries are optional dependencies and are imported lazily only when this function is
- *  called — browser and Edge users can install gsab-js with zero optional dependencies. */
+/** Sign in with Google loopback OAuth, cache the refresh token, and lazily load the optional auth deps. */
 export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credentials> {
   const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
   const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
@@ -175,10 +149,7 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
   };
 }
 
-/** Sign in locally (via {@link loopbackAuth}, cached after the first run) and return what a
- *  deployed server needs for {@link refreshTokenAuth}, keyed by env-var name. By default one
- *  value: `{ GSAB_CREDENTIALS }` — a packed base64url JSON credential to set on the host.
- *  Pass `{ split: true }` for the three-variable form. Treat the output as secrets. */
+/** Return deploy credentials as one packed GSAB_CREDENTIALS value or, with split, the env trio. */
 export async function deployEnv(
   opts: LoopbackOptions & { split?: boolean } = {},
 ): Promise<Record<string, string>> {
@@ -210,8 +181,7 @@ export function loadAccessPolicy(path: string): AccessPolicy {
   return AccessPolicy.fromJSON(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
 }
 
-/** Save an AccessPolicy as a JSON profile shared across gsab-js, Python gsab, MCP and TUI.
- *  The in-memory onActivity hook is deliberately not serialized. */
+/** Save an AccessPolicy JSON profile; the in-memory activity hook is not serialized. */
 export function saveAccessPolicy(policy: AccessPolicy, path: string): void {
   writeFileSync(path, JSON.stringify(policy.toJSON(), null, 2), "utf-8");
 }

@@ -123,16 +123,7 @@ export class Schema<TRow extends Record<string, unknown> = Record<string, unknow
   }
 }
 
-/** Define a schema with compile-time row inference. Pass the result to `.sheet()` and
- *  reads, writes, caches, and React hooks are typed without manual casts:
- *
- *      const users = defineSchema({ name: "users", fields: {
- *        id: { type: "integer", primaryKey: true },
- *        name: { type: "string", required: true },
- *        plan: { type: "string", default: "free" },
- *      }});
- *      const db = connect(url).sheet(users); // read() rows are typed
- */
+/** Define a schema with compile-time row and insert inference. */
 export function defineSchema<const TFields extends Record<string, FieldDef>>(def: {
   name: string;
   fields: TFields;

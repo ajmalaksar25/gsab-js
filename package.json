@@ -1,6 +1,6 @@
 {
   "name": "gsab-js",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "bin": {
     "gsab-js": "dist/cli.js"
   },

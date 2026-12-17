@@ -5,7 +5,7 @@ queries, live polling, a reactive cache, and React hooks — in the browser, Nod
 runtimes. Companion to the Python library ([`gsab` on PyPI](https://pypi.org/project/gsab/)).
 
 - Docs: https://gsab.ajmalaksar.com
-- Status: **early** (`0.3.0`) — the API is usable and tested, but still evolving.
+- Status: **early** (`0.3.1`) — the API is usable and tested, but still evolving.
 - Runtime core: **zero npm dependencies** (`gsab-js` and `gsab-js/auth` use Web-standard
   `fetch` and Web Crypto). Node loopback sign-in libraries are optional dependencies and are
   loaded only by `loopbackAuth()`.

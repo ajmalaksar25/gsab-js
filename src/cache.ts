@@ -1,16 +1,4 @@
-/** A reactive in-memory cache over one sheet: keeps a single snapshot, polls + diffs, and
- *  dispatches granular events (`insert` / `update` / `delete`). One poller feeds many
- *  listeners — cheaper than each view re-reading, and a Convex-like feel for a live UI.
- *
- *      const cache = createCache(db, { key: "id" });
- *      cache.on("insert", (row) => ...);
- *      cache.on("update", (row, prev) => ...);
- *      cache.on("delete", (row) => ...);
- *      await cache.start();        // resolves once the initial snapshot is loaded
- *      cache.all();                // the current rows
- *      cache.stop();               // stop polling
- *
- *  Experimental — polling (not push), inheriting the same envelope as `watch()`. */
+/** Reactive in-memory cache over one sheet, with polling, diffing, and granular events. */
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -30,8 +18,7 @@ function pageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-/** Resolve once the page is visible again (or immediately outside a browser). Polling while
- *  hidden wastes the user's Sheets quota on a tab nobody is looking at. */
+/** Resolve once the page is visible again; hidden tabs do not spend Sheets quota. */
 function waitForVisible(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (!pageHidden() || signal.aborted) return resolve();
@@ -77,10 +64,7 @@ export class SheetCache<TRow extends Row = Row> {
     return this.key ? row[this.key] : JSON.stringify(row);
   }
 
-  /** Subscribe to an event. Returns an unsubscribe function.
-   *  `insert`/`delete` → (row); `update` → (row, prev); `change` → (ChangeSet);
-   *  `ready` → (rows); `sync` → (rows) after every successful poll, changed or not;
-   *  `error` → (err). */
+  /** Subscribe to insert/update/delete/change/ready/sync/error events. */
   on(event: "insert" | "delete", handler: (row: TRow) => void): () => void;
   on(event: "update", handler: (row: TRow, prev: TRow | undefined) => void): () => void;
   on(event: "change", handler: (change: ChangeSet<TRow>) => void): () => void;
@@ -135,10 +119,7 @@ export class SheetCache<TRow extends Row = Row> {
     return this._loaded;
   }
 
-  /** Read once and diff against the current snapshot, emitting events. `start()` calls this
-   *  on the interval; call it yourself to force an immediate refresh. Overlapping calls
-   *  share one read — two in-flight reads could otherwise resolve out of order and roll
-   *  the snapshot back. */
+  /** Read and diff once, coalescing overlapping refreshes into one read. */
   refresh(): Promise<void> {
     return (this.inflight ??= this._refresh().finally(() => (this.inflight = undefined)));
   }
@@ -177,8 +158,7 @@ export class SheetCache<TRow extends Row = Row> {
     this._emit("sync", this.all());
   }
 
-  /** Load the initial snapshot (emitting `ready`), then poll for changes in the background.
-   *  Resolves once the initial snapshot is loaded. Concurrent calls share the same load. */
+  /** Load the initial snapshot, then poll in the background; concurrent calls share one load. */
   start(): Promise<this> {
     if (this.startPromise) return this.startPromise;
     if (this.controller) return Promise.resolve(this); // already polling — idempotent
@@ -252,7 +232,7 @@ export class SheetCache<TRow extends Row = Row> {
   }
 }
 
-/** Create a reactive cache over a sheet. See {@link SheetCache}. */
+/** Create a reactive cache over a sheet. */
 export function createCache<TRow extends Row = Row>(
   manager: SheetManager<TRow, any>,
   opts: CacheOptions<TRow> = {},

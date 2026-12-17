@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-18
+
+Lean cleanup pass and Next.js/webpack bundler polish.
+
+- **Bundler polish** — added `/* webpackIgnore: true */` alongside `/* @vite-ignore */` on the Node 18 `node:crypto` dynamic fallback in `gsab-js/auth`, eliminating Next.js/webpack critical-dependency warnings while keeping core and auth bundles Edge-safe with zero static `node:` imports.
+- **Lean internals & tests** — extracted shared retry/401-refresh HTTP transport into `src/http.ts`, trimmed noisy comments/docstrings across `src/`, and consolidated the test suite into domain-aligned modules with shared `test/helpers.ts`.
+
 ## 0.3.0 — 2026-12-18
 
 Zero-dependency Edge/browser auth, full TypeScript inference, access-control parity, multi-tab management, and Standard Schema support.

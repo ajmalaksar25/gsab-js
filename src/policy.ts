@@ -1,9 +1,4 @@
-/** AccessPolicy — client-side guardrails for what a SheetManager may do.
- *
- *  This mirrors the Python gsab policy layer and shares its snake_case JSON profile
- *  format, so one profile can configure the Python library, MCP/TUI surfaces, and
- *  gsab-js. It is a guardrail for safety and visibility, not the security boundary:
- *  Google's OAuth scopes and file permissions remain authoritative. */
+/** Client-side SheetManager guardrails in the Python gsab JSON profile format. */
 import { PolicyError, ValidationError } from "./errors";
 
 export type CanonicalShareRole = "reader" | "commenter" | "writer";
@@ -60,8 +55,7 @@ function firstDefined<T>(...values: (T | undefined)[]): T | undefined {
   return values.find((v) => v !== undefined);
 }
 
-/** Guardrails for one SheetManager. Construct with camelCase JS options; use
- *  `AccessPolicy.fromJSON()` for the snake_case profile shared with Python. */
+/** Guardrails for one SheetManager. */
 export class AccessPolicy {
   readOnly: boolean;
   allowedSheets: string[] | null;
@@ -158,8 +152,7 @@ export class AccessPolicy {
     };
   }
 
-  /** Parse a JSON profile (object or text) in Python's snake_case format. Unknown keys are
-   *  ignored; camelCase twins are accepted as a convenience, with snake_case taking precedence. */
+  /** Parse Python's snake_case JSON profile; unknown keys are ignored. */
   static fromJSON(raw: string | Record<string, unknown>): AccessPolicy {
     let data: Record<string, unknown>;
     if (typeof raw === "string") {
