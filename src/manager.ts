@@ -262,8 +262,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return changes;
   }
 
-  private async _parseReadRows(rows: TRow[], context = "read row"): Promise<TRow[]> {
-    if (!this.validator) return rows;
+  async _parseReadRows(rows: Row[], context = "read row"): Promise<TRow[]> {
+    if (!this.validator) return rows as TRow[];
     const out: TRow[] = [];
     for (let i = 0; i < rows.length; i++) {
       out.push((await this._validateStandard(rows[i], `${context} ${i + 1}`)) as TRow);
@@ -280,7 +280,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     if (opts.limit === 0) return [];
 
     const raw = await this._gviz("SELECT *", { dropUnlabeled: true, signal: opts.signal });
-    let rows: Row[] = await this._parseReadRows(coerceRows(raw, this.schema) as TRow[]);
+    let rows: Row[] = await this._parseReadRows(coerceRows(raw, this.schema));
     if (filters) rows = rows.filter((r) => matchesFilters(r, filters, this.schema));
     if (sortTerms.length) rows = sortRows(rows, sortTerms);
     if (opts.offset) rows = rows.slice(opts.offset);
@@ -741,7 +741,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       (gid !== undefined ? `&gid=${gid}` : "");
   }
 }
-
 
 /** Attach a Standard Schema validator to a manager. Writes are validated with
  *  `~standard.validate()` and read rows are parsed into the validator's output shape. */

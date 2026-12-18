@@ -201,7 +201,6 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   /** Execute the query server-side and parse rows through the manager's validator when one is configured. */
   async run(opts: { signal?: AbortSignal } = {}): Promise<TRow[]> {
-    const rows = (await this.manager.query(this.toSql(), opts)) as TRow[];
-    return this.manager["_parseReadRows"](rows, "query row");
+    return this.manager._parseReadRows(await this.manager.query(this.toSql(), opts), "query row");
   }
 }

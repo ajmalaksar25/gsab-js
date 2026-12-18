@@ -58,7 +58,7 @@
     "skills"
   ],
   "scripts": {
-    "build": "tsdown",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsdown",
     "prepare": "npm run build",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
