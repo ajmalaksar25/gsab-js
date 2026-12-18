@@ -27,7 +27,6 @@ export function isRateLimitError(text: string): boolean {
   return low.includes("ratelimitexceeded") || low.includes("userratelimitexceeded");
 }
 
-/** Fetch with bounded retries, Retry-After support, and one authenticated token refresh. */
 export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}): Promise<Response> {
   const {
     method = "GET",
@@ -62,8 +61,6 @@ export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}):
       throw new ConnectionError(networkError(e), { cause: e });
     }
     linked.cleanup();
-    // A cached access token can expire or be revoked between getToken() and the API call.
-    // Retry it once without consuming the transient-retry budget.
     if (resp.status === 401 && idempotent && !refreshedUnauthorized && auth?.invalidate) {
       refreshedUnauthorized = true;
       auth.invalidate();

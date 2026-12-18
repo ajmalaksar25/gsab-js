@@ -20,7 +20,6 @@ export const PUBLIC: Credentials = { getToken: async () => null };
 
 /** Pull a spreadsheet id out of a full Google Sheets URL, or pass an id straight through. */
 export function parseSheetId(urlOrId: string): string {
-  // In a URL the id is the complete /d/<segment> path segment; otherwise the input is the id.
   const m = urlOrId.match(/\/d\/([^/?#]+)/);
   const id = m ? m[1] : urlOrId;
   if (!/^[a-zA-Z0-9-_]+$/.test(id)) {
@@ -67,8 +66,6 @@ export class SheetConnection {
       return;
     }
     const raw = opts.spreadsheetId ?? opts.url;
-    // No id/url is allowed when authenticated: createSheet() makes a new spreadsheet and
-    // binds it. Read/query/etc. throw until then (see SheetManager).
     this.spreadsheetId = raw ? parseSheetId(raw) : "";
     this.auth = !opts.auth || opts.auth === "public" ? PUBLIC : opts.auth;
     this.policy = normalizeAccessPolicy(opts.policy);

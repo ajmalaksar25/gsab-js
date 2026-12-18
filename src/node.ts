@@ -1,4 +1,3 @@
-/** Node-only loopback OAuth and deploy credential helpers. */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +50,6 @@ export function gsabConfigDir(): string {
 function readInstalledClient(path: string): { client_id: string; client_secret: string } {
   let raw: { installed?: Record<string, string>; web?: Record<string, string> };
   try {
-    // Strip a UTF-8 BOM (a recurring gsab onboarding bug) before parsing.
     raw = JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
   } catch (e) {
     throw new AuthError(
@@ -108,7 +106,6 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
     client = new OAuth2Client({ clientId: client_id, clientSecret: client_secret });
     client.setCredentials(cached);
   } else {
-    // A cached token with narrower scopes than requested can't satisfy this auth — re-consent.
     // local-auth bundles its own google-auth-library copy, so cast through unknown.
     client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as import(
       "google-auth-library"
@@ -117,14 +114,10 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
       writeToken(tokenPath, client.credentials as Record<string, unknown>);
     }
   }
-  // Persist rotated tokens (Google may hand back a new refresh token). A filesystem failure
-  // must not crash the process from inside the event emitter — the session token still works.
   client.on("tokens", (t) => {
     try {
       writeToken(tokenPath, { ...(readToken(tokenPath) ?? {}), ...t } as Record<string, unknown>);
-    } catch {
-      // Non-fatal: the in-memory credentials remain valid for this process.
-    }
+    } catch {}
   });
 
   return {
@@ -138,8 +131,6 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
         const { token } = await client.getAccessToken();
         return token ?? null;
       } catch (e) {
-        // A revoked/expired refresh token surfaces as a raw google-auth error — map it to
-        // AuthError, matching the 401 REST path and the "errors are first-class" contract.
         throw new AuthError(
           `Google sign-in expired or was revoked (${(e as Error).message}). Run the loopback ` +
             `login again to re-consent (delete ${tokenPath} or call loopbackAuth()).`,
@@ -153,7 +144,7 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
 export async function deployEnv(
   opts: LoopbackOptions & { split?: boolean } = {},
 ): Promise<Record<string, string>> {
-  await loopbackAuth(opts); // guarantees a cached refresh token (may open a browser once)
+  await loopbackAuth(opts);
   const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
   const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
   const { client_id, client_secret } = readInstalledClient(clientSecretPath);

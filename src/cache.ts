@@ -1,4 +1,3 @@
-/** Reactive in-memory cache over one sheet, with polling, diffing, and granular events. */
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -18,7 +17,6 @@ function pageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-/** Resolve once the page is visible again; hidden tabs do not spend Sheets quota. */
 function waitForVisible(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (!pageHidden() || signal.aborted) return resolve();
@@ -75,7 +73,6 @@ export class SheetCache<TRow extends Row = Row> {
     list.push(handler);
     this.listeners.set(event, list);
     return () => {
-      // Remove ONE registration: subscribing the same handler twice must need two unsubscribes.
       const current = this.listeners.get(event) ?? [];
       const idx = current.indexOf(handler);
       if (idx === -1) return;
@@ -89,9 +86,7 @@ export class SheetCache<TRow extends Row = Row> {
     for (const handler of (this.listeners.get(event) ?? []).slice()) {
       try {
         handler(...args);
-      } catch {
-        // A listener must never break the poll loop.
-      }
+      } catch {}
     }
   }
 
@@ -127,7 +122,6 @@ export class SheetCache<TRow extends Row = Row> {
   private async _refresh(): Promise<void> {
     const generation = this.generation;
     const rows = await this.manager.read(this.filters);
-    // stop() while the read was in flight supersedes it: no post-stop state writes or events.
     if (generation !== this.generation) return;
     const next = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
     const added: TRow[] = [];
@@ -141,7 +135,6 @@ export class SheetCache<TRow extends Row = Row> {
     for (const [k, row] of this.snapshot) {
       if (!next.has(k)) removed.push(row);
     }
-    // Commit BEFORE emitting: listeners reading cache.all()/get() must see the new snapshot.
     this.snapshot = next;
     this._loaded = true;
     this.pollFailures = 0;
@@ -177,19 +170,15 @@ export class SheetCache<TRow extends Row = Row> {
   }
 
   private async _start(controller: AbortController): Promise<this> {
-    // Coordinate with a manual/in-flight refresh instead of racing it with a second read.
     if (this.inflight) await this.inflight.catch(() => {});
     if (controller.signal.aborted || this.controller !== controller) return this;
     let rows: TRow[];
     try {
       rows = await this.manager.read(this.filters);
     } catch (e) {
-      // Don't leave a half-started cache — a later start() must retry.
       if (this.controller === controller) this.stop();
       throw e;
     }
-    // stop() (or stop()+start()) ran while the read was in flight: this call was superseded —
-    // don't touch the snapshot or spawn a second poll loop.
     if (controller.signal.aborted || this.controller !== controller) return this;
     this.snapshot = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
     this._loaded = true;
@@ -203,7 +192,6 @@ export class SheetCache<TRow extends Row = Row> {
   }
 
   private _pollDelay(): number {
-    // Consecutive poll errors back off exponentially (x1, x2, x4, …), capped at x64.
     return this.interval * 2 ** Math.min(this.pollFailures, 6);
   }
 
@@ -227,7 +215,7 @@ export class SheetCache<TRow extends Row = Row> {
 
   /** Stop polling. The cached snapshot stays readable. */
   stop(): void {
-    this.generation += 1; // supersede in-flight reads so they can't write or emit post-stop
+    this.generation += 1;
     this.pollFailures = 0;
     this.controller?.abort();
     this.controller = undefined;

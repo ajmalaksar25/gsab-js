@@ -16,10 +16,8 @@ export class DuplicateKeyError extends GSABError {}
 export class APIError extends GSABError {}
 export class PolicyError extends GSABError {}
 
-/** Statuses worth retrying: rate limiting and transient server errors. */
 export const RETRYABLE_STATUSES: Set<number> = new Set([429, 500, 502, 503, 504]);
 
-/** Map an HTTP status (from Sheets, Drive or gviz) to the closest GSAB error. */
 export function errorForStatus(status: number, detail: string): GSABError {
   const low = detail.toLowerCase();
   if (status === 401) {

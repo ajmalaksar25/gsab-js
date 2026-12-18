@@ -1,4 +1,3 @@
-/** Write-time validation, mirroring the Python library's enforced constraints. */
 import { FieldType } from "./schema";
 import type { Schema } from "./schema";
 import { ValidationError } from "./errors";
@@ -16,15 +15,11 @@ function cloneDefault(v: unknown): unknown {
       for (const [k, val] of Object.entries(v)) out[k] = cloneDefault(val);
       return out;
     }
-    // Non-plain objects (Date, Map, …) are still mutable shared state; use the platform
-    // structured clone when available rather than handing every record the same instance.
     if (typeof structuredClone === "function") return structuredClone(v);
   }
   return v;
 }
 
-/** Return a copy of `record` with schema defaults filled in for missing fields. Object/array
- *  defaults are cloned per record — two rows must never share the default by reference. */
 export function applyDefaults(schema: Schema, record: Record<string, unknown>): Record<string, unknown> {
   const out = { ...record };
   for (const name of schema.fieldNames) {
@@ -75,8 +70,6 @@ function isValidDateString(v: unknown, datetime: boolean): boolean {
   return hour < 24 && minute < 60 && second < 60 && !Number.isNaN(new Date(v).getTime());
 }
 
-/** Validate a record against the schema. With `partial` (update), only supplied fields are
- *  checked — but an EXPLICIT null/"" still can't clear a required or primaryKey field. */
 export function validateRecord(
   schema: Schema,
   record: Record<string, unknown>,
@@ -87,8 +80,6 @@ export function validateRecord(
     const present = Object.prototype.hasOwnProperty.call(record, name);
     const v = record[name];
     if (isMissing(v)) {
-      // "" is never a valid number, even though it doubles as the empty-cell sentinel for
-      // string-ish fields. Numeric columns must use null to clear an optional value.
       if (
         present &&
         v === "" &&
@@ -96,8 +87,6 @@ export function validateRecord(
       ) {
         throw new ValidationError(`Field '${name}' must be a number (got an empty string).`);
       }
-      // In a partial update, an omitted field keeps its value; an explicit null/"" is a
-      // write — and must not clear a required/primaryKey column.
       if (partial && !present) continue;
       if (partial && (f.required || f.primaryKey)) {
         throw new ValidationError(`Field '${name}' is required and cannot be cleared.`);

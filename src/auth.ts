@@ -1,4 +1,3 @@
-/** Zero-dependency authentication using only Web standards, for browsers, Edge runtimes, and Node. */
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 
@@ -8,7 +7,6 @@ const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const EXPIRY_MARGIN_MS = 60_000;
 
 function env(name: string): string | undefined {
-  // process is absent on Edge runtimes; never reference it without this guard.
   return typeof process !== "undefined" ? process.env?.[name] : undefined;
 }
 
@@ -51,9 +49,7 @@ function unpackCredentials(blob: string): PackedCredentials {
   try {
     const c = JSON.parse(base64UrlToUtf8(blob.trim()));
     if (c.client_id && c.client_secret && c.refresh_token) return c;
-  } catch {
-    /* fall through to the error below */
-  }
+  } catch {}
   throw new AuthError(
     "GSAB_CREDENTIALS is set but isn't a valid gsab credential value (it may be truncated or " +
       "hand-edited). Re-run `npx gsab-js env` on your own machine and paste the fresh value.",
@@ -86,9 +82,7 @@ async function postTokenRequest(
   let body: TokenResponse = {};
   try {
     body = (await resp.json()) as TokenResponse;
-  } catch {
-    // A non-JSON error page is still reported usefully below.
-  }
+  } catch {}
   if (!resp.ok || !body.access_token) {
     const detail = body.error_description || body.error || resp.statusText || "no access token returned";
     throw new AuthError(
@@ -102,7 +96,6 @@ async function postTokenRequest(
   };
 }
 
-/** Expiry-aware token cache with single-flight refresh; invalidate() also voids an in-flight refresh. */
 class TokenCache {
   private token: string | null = null;
   private expiresAt = 0;
@@ -159,9 +152,6 @@ export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
   let clientSecret = opts.clientSecret ?? env("GSAB_CLIENT_SECRET");
   let refreshToken = opts.refreshToken ?? env("GSAB_REFRESH_TOKEN");
   const packed = opts.credentials ?? env("GSAB_CREDENTIALS");
-  // Never MIX the packed credential with split vars (a stale GSAB_CLIENT_ID paired with the
-  // packed secret fails in confusing ways). Explicit split options win; otherwise a complete
-  // packed credential is used whole, or the split trio is used whole.
   const anyExplicitSplit =
     opts.clientId !== undefined || opts.clientSecret !== undefined || opts.refreshToken !== undefined;
   if (packed && !anyExplicitSplit) {
@@ -289,7 +279,7 @@ export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Creden
 
   const cache = new TokenCache(async () => {
     keyPromise ??= importPrivateKey(key.private_key).catch((e) => {
-      keyPromise = undefined; // a transient import failure must not poison later refreshes
+      keyPromise = undefined;
       throw e;
     });
     const signingKey = await keyPromise;

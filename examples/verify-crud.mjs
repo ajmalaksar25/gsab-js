@@ -1,13 +1,3 @@
-/** Live end-to-end check of the authenticated CRUD path (Node).
- *
- *  Run:  npm run build && npm run verify:crud
- *
- *  Uses the loopback OAuth (reusing the bundled client the gsab Python CLI installed), so the
- *  first run opens a browser once; after that the cached refresh token is reused. It creates a
- *  throwaway spreadsheet, exercises every write op, and prints its URL at the end for you to
- *  inspect or delete. Requires the gsab Python CLI to have been set up once (`gsab auth login`),
- *  or pass a clientSecretPath to loopbackAuth().
- */
 import { connect } from "gsab-js";
 import { loopbackAuth } from "gsab-js/node";
 

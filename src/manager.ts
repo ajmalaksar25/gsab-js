@@ -113,7 +113,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   schema?: Schema<TRow, TInsert>;
   /** The effective guardrail policy for this manager. */
   policy: AccessPolicy;
-  /** Spreadsheet ids created by this manager; they are exempt from allowedSheets. */
   private _createdIds: Set<string> = new Set();
   private _gidCache = new Map<string, number>();
   private validator?: StandardSchemaV1<any, any>;
@@ -144,7 +143,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return this.connection.spreadsheetId;
   }
 
-  /** Ensure a spreadsheet is bound and permitted by policy before any network call. */
   private _requireSheet(): string {
     const id = this._id;
     if (!this._createdIds.has(id)) this.policy.ensureSheetAllowed(id);
@@ -171,7 +169,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return { ...opts, auth: this.connection.auth };
   }
 
-  /** Reject misspelled fields on writes — silently ignoring them loses user data. */
   private _assertKnownFields(record: Row, what: string): void {
     if (!this.schema) return;
     const unknown = Object.keys(record).filter(
@@ -218,8 +215,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return changes;
   }
 
-  /** Parse read rows through a configured Standard Schema validator. Internal (the query builder
-   *  uses it); most callers should use read()/select(). */
   async _parseReadRows(rows: TRow[], context = "read row"): Promise<TRow[]> {
     if (!this.validator) return rows;
     const out: TRow[] = [];
@@ -229,12 +224,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return out;
   }
 
-  // --- reads (gviz — work on a public sheet with no auth) --------------------
-
   private async _readRows(filters: Filters<TRow> | undefined, opts: ReadOptions<TRow> = {}): Promise<Row[]> {
     assertNonNegativeInteger(opts.limit, "read limit");
     assertNonNegativeInteger(opts.offset, "read offset");
-    // Validate every client-side read option before the network call, matching Python.
     const sortTerms = opts.sort !== undefined ? normalizeSort(opts.sort, this.schema) : [];
     const projection = opts.fields !== undefined ? normalizeProjection(opts.fields as string | readonly string[], this.schema) : undefined;
     this._requireSheet();
@@ -308,7 +300,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Start an injection-safe server-side query for the given schema fields (or SELECT * with none). */
   select(...fields: (keyof TRow & string)[]): QueryBuilder<TRow> {
-    for (const field of fields) this.column(field); // fail fast on a misspelled field
+    for (const field of fields) this.column(field);
     return new QueryBuilder<TRow>(this, fields as string[]);
   }
 
@@ -333,7 +325,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       try {
         rows = await this.read(filters, { signal });
       } catch (e) {
-        if (signal?.aborted) return; // abort ends the generator rather than erroring it
+        if (signal?.aborted) return;
         throw e;
       }
       if (signal?.aborted) return;
@@ -359,8 +351,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
   }
 
-  // --- write helpers (authenticated) ----------------------------------------
-
   private async _headers(token: string | null): Promise<string[]> {
     const res = await sheetsApi(token, this._valuesUrl("1:1"), this._api());
     const row: unknown[] = (res.values && res.values[0]) || [];
@@ -384,8 +374,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       : this.schema
         ? this.schema.fieldNames
         : [];
-    // Skip completely blank spacer rows, but keep rowIndex tied to the REAL 1-based sheet
-    // row — a spacer must never shift the addresses of the rows below it.
     const rows = values
       .slice(1)
       .map((cells, i) => ({
@@ -436,8 +424,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     token: string | null,
     rows: WrittenCell[][],
   ): Promise<void> {
-    // The append endpoint is a method suffix on the range: .../values/{range}:append.
-    // Large imports are chunked sequentially to stay well under Sheets payload limits.
     for (const chunk of chunks(rows, WRITE_CHUNK_SIZE)) {
       await sheetsApi(
         token,
@@ -459,16 +445,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
   }
 
-  /** One targeted cell-write per changed field on a row (fields not in the header are skipped).
-   *  Writing only the changed cells — not the whole row — lets two clients edit different fields
-   *  of the same row concurrently without clobbering each other. */
   private _cellWrites(
     headers: string[],
     rowIndex: number,
     fields: Partial<TInsert>,
   ): { range: string; values: WrittenCell[][] }[] {
-    // Emit cells in sheet-column order, matching Python's schema-order writes. This keeps
-    // batch payloads deterministic even when the caller's object keys were in another order.
     return headers
       .map((f, idx) => ({ f, idx }))
       .filter((c) => Object.prototype.hasOwnProperty.call(fields, c.f))
@@ -486,8 +467,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       body: { values: [this.schema.fieldNames] },
     }));
   }
-
-  // --- writes (authenticated) -----------------------------------------------
 
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
@@ -592,11 +571,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     const grid = await this._grid(token);
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
     if (!matches.length) return 0;
-    // Always resolve the live tab gid before destructive row deletion so a tab
-    // renamed/replaced in Google Sheets never deletes rows from the wrong tab.
     const gid = await this._sheetGid(token, true);
-    // Coalesce contiguous physical rows into one deleteDimension range. Groups are still
-    // applied bottom-up so removing an upper range cannot shift a lower range's indices.
+    // Sheets applies batchUpdate requests in order, so delete bottom-up to keep lower indices valid.
     const sorted = matches.map((m) => m.rowIndex).sort((a, b) => a - b);
     const ranges: { startIndex: number; endIndex: number }[] = [];
     for (const rowIndex of sorted) {
@@ -660,7 +636,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       if (keyValue == null || keyValue === "") {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);
       }
-      // Validate every supplied record even when a later record with the same key wins.
       if (this.schema) validateRecord(this.schema, record, true);
       const typedKey = coerceValue(keyValue, keyType);
       deduped.set(canonicalIdentity(typedKey), record);
@@ -717,8 +692,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;
   }
-
-  // --- tabs and spreadsheet lifecycle ----------------------------------------
 
   private async _addTab(token: string | null, op: string): Promise<number> {
     const columnCount = Math.max(26, (this.schema?.fieldNames.length ?? 0) + 2);
@@ -812,8 +785,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._gidCache.clear();
     this.connection.spreadsheetId = "";
   }
-
-  // --- sharing (Drive) --------------------------------------------------------
 
   /** Make the sheet public (anyone with the link) and return its URL. */
   async share(role?: ShareRole): Promise<string> {

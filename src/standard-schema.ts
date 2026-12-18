@@ -1,7 +1,3 @@
-/** Zero-dependency structural typing for Standard Schema v1.
- *
- *  Zod, Valibot, ArkType and other validation libraries implement this small interface;
- *  gsab-js only reads the shape, so no validation package is bundled or required. */
 import { ValidationError } from "./errors";
 
 export interface StandardSchemaV1Issue {

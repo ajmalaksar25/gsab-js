@@ -1,7 +1,6 @@
 import { ValidationError } from "./errors";
 
-/** Column data types. Mirrors the Python FieldType (a const map + union, not a TS enum,
- *  so the source stays erasable and tree-shakeable). */
+/** Column data types. Mirrors the Python FieldType. */
 export const FieldType = {
   STRING: "string",
   INTEGER: "integer",

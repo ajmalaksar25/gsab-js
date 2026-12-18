@@ -1,14 +1,9 @@
-/** Value coercion between JS and Google Sheets cells, mirroring the Python FieldType round-trip.
- *
- *  Writes go out with valueInputOption=RAW, so a JS number/boolean lands as a typed cell
- *  (which keeps server-side gviz numeric/boolean filters working); JSON is stored as a string. */
 import { FieldType } from "./schema";
 import type { FieldTypeName, Schema } from "./schema";
 
 const TRUTHY = new Set(["true", "1", "yes"]);
 const FALSY = new Set(["false", "0", "no"]);
 
-/** Convert a JS value to the cell value written to a sheet (RAW input). */
 export function toCell(value: unknown, type: FieldTypeName): string | number | boolean {
   if (value === null || value === undefined) return "";
   switch (type) {
@@ -17,7 +12,6 @@ export function toCell(value: unknown, type: FieldTypeName): string | number | b
     case FieldType.FLOAT:
       return Number(value);
     case FieldType.BOOLEAN:
-      // A non-empty string is truthy in JS, so Boolean("false") is true — parse strings instead.
       if (typeof value === "boolean") return value;
       if (typeof value === "number") return value !== 0;
       return TRUTHY.has(String(value).trim().toLowerCase());
@@ -37,7 +31,6 @@ export function toCell(value: unknown, type: FieldTypeName): string | number | b
   }
 }
 
-/** Convert a cell value read back from a sheet to a typed JS value. */
 export function fromCell(value: unknown, type: FieldTypeName): unknown {
   if (value === null || value === undefined || value === "") return null;
   switch (type) {
@@ -64,7 +57,6 @@ export function fromCell(value: unknown, type: FieldTypeName): unknown {
   }
 }
 
-/** Build a sheet row (array in header order) from a record, coercing each field. */
 export function recordToRow(
   record: Record<string, unknown>,
   headers: string[],
@@ -76,7 +68,6 @@ export function recordToRow(
   });
 }
 
-/** Build a record from a sheet row (array in header order), coercing each field by schema. */
 export function rowToRecord(
   cells: unknown[],
   headers: string[],
@@ -90,9 +81,6 @@ export function rowToRecord(
   return record;
 }
 
-/** Normalize an incoming filter/key value to the same typed form stored values carry, so a
- *  raw string "1" compares equal to a schema-coerced integer 1 (values often arrive as strings
- *  from LLM/MCP callers, URLs and forms). */
 export function coerceValue(value: unknown, type: FieldTypeName | undefined): unknown {
   if (value === null || value === undefined) return value;
   return type ? fromCell(value, type) : value;
@@ -104,7 +92,6 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-/** Stable stringify with sorted object keys, so {a:1,b:2} equals {b:2,a:1}. */
 function stableStringify(v: unknown): string {
   if (isPlainObject(v)) {
     return `{${Object.keys(v)
@@ -118,8 +105,6 @@ function stableStringify(v: unknown): string {
   return JSON.stringify(v) ?? "undefined";
 }
 
-/** Equality that deep-compares plain objects/arrays key-order-insensitively (JSON fields)
- *  and uses `===` for primitives and class instances. */
 export function valuesEqual(a: unknown, b: unknown): boolean {
   if ((isPlainObject(a) && isPlainObject(b)) || (Array.isArray(a) && Array.isArray(b))) {
     return stableStringify(a) === stableStringify(b);
@@ -139,7 +124,6 @@ function parseGvizDate(v: string): { date: string; datetime: string } | null {
   return { date, datetime };
 }
 
-/** Re-type JSON/date/datetime fields on rows returned by the gviz read path, per schema. */
 export function coerceRows(
   rows: Record<string, unknown>[],
   schema?: Schema,

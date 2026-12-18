@@ -1,4 +1,3 @@
-/** Google Sheets as a Backend — JavaScript/TypeScript client. */
 export { SheetConnection, parseSheetId, PUBLIC } from "./connection";
 export type { ConnectOptions, Credentials, SheetOptions } from "./connection";
 export { gisAuth, refreshTokenAuth, serviceAccountAuth } from "./auth";

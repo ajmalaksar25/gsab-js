@@ -24,8 +24,6 @@ test("gsabConfigDir returns a platform path (reuses the Python CLI's config dir)
 });
 
 test("loopbackAuth reads a BOM-prefixed client_secret without crashing", async (t) => {
-  // The recurring onboarding bug: a UTF-8 BOM must be stripped, not blow up JSON.parse.
-  // A cached refresh token is supplied so no browser opens.
   const dir = mkdtempSync(join(tmpdir(), "gsab-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const secret = join(dir, "client_secret.json");
@@ -51,7 +49,6 @@ test("loopbackAuth maps an invalid client_secret.json to AuthError, not a raw Sy
 
 const CRED_VARS = ["GSAB_CLIENT_ID", "GSAB_CLIENT_SECRET", "GSAB_REFRESH_TOKEN", "GSAB_CREDENTIALS"];
 
-/** Run fn with the credential env vars cleared (restored after). */
 function withCleanEnv(fn: () => void) {
   const saved: Record<string, string | undefined> = {};
   for (const k of CRED_VARS) {
@@ -140,7 +137,6 @@ test("deployEnv returns ONE packed value by default, the trio with split (no bro
     client_secret: "sec-1",
     refresh_token: "ref-1",
   });
-  // and the packed value actually feeds refreshTokenAuth
   assert.equal(
     typeof refreshTokenAuth({ credentials: packed.GSAB_CREDENTIALS }).getToken,
     "function",
@@ -193,7 +189,7 @@ test("packed GSAB_CREDENTIALS wins whole over split env vars instead of mixing t
   ).toString("base64url");
   withCleanEnv(() => {
     process.env.GSAB_CREDENTIALS = blob;
-    process.env.GSAB_CLIENT_ID = "stale-split-id"; // must be ignored, not mixed with the packed secret
+    process.env.GSAB_CLIENT_ID = "stale-split-id";
     const creds = refreshTokenAuth();
     assert.equal(typeof creds.getToken, "function");
   });

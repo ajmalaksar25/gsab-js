@@ -1,9 +1,7 @@
-// Verify the no-auth read/query/watch tier against Google's public "Class Data" sample.
-// Run: npm run build && npm run verify:read
 import { connect } from "../dist/index.js";
 
 const PUBLIC_SAMPLE = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
-const db = connect(PUBLIC_SAMPLE).sheet(); // schemaless, public, no auth
+const db = connect(PUBLIC_SAMPLE).sheet();
 
 console.log("— read() all rows —");
 const rows = await db.read();

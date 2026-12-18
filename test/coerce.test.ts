@@ -25,7 +25,7 @@ test("toCell coerces by field type", () => {
 });
 
 test("toCell parses string booleans symmetrically with fromCell", () => {
-  assert.equal(toCell("false", "boolean"), false); // NOT Boolean("false") === true
+  assert.equal(toCell("false", "boolean"), false);
   assert.equal(toCell("true", "boolean"), true);
   assert.equal(toCell("0", "boolean"), false);
   assert.equal(toCell(true, "boolean"), true);
@@ -37,7 +37,7 @@ test("fromCell reverses, tolerating string cells from values.get", () => {
   assert.equal(fromCell(false, "boolean"), false);
   assert.deepEqual(fromCell('{"a":1}', "json"), { a: 1 });
   assert.equal(fromCell("", "string"), null);
-  assert.equal(fromCell("oops{", "json"), "oops{"); // bad JSON falls back to the raw string
+  assert.equal(fromCell("oops{", "json"), "oops{");
 });
 
 test("recordToRow / rowToRecord round-trip in header order", () => {
@@ -67,7 +67,7 @@ test("fromCell boolean accepts true/false, 1/0 and yes/no case-insensitively", (
 test("valuesEqual compares plain objects independent of key order", async () => {
   const { valuesEqual } = await import("../src/coerce.ts");
   assert.equal(valuesEqual({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 }), true);
-  assert.equal(valuesEqual({ a: [1, 2] }, { a: [2, 1] }), false); // array order still matters
+  assert.equal(valuesEqual({ a: [1, 2] }, { a: [2, 1] }), false);
   assert.equal(valuesEqual({ a: 1 }, { a: 1, b: 2 }), false);
 });
 
@@ -82,7 +82,7 @@ test("coerceRows parses gviz Date(...) literals with the 0-indexed month", () =>
   const rows = coerceRows([
     { day: "Date(2024,0,5)", at: "Date(2024,11,31,23,59,58)" },
   ], dateSchema);
-  assert.equal(rows[0].day, "2024-01-05"); // month 0 -> January, not undefined/December
+  assert.equal(rows[0].day, "2024-01-05");
   assert.equal(rows[0].at, "2024-12-31T23:59:58");
 });
 

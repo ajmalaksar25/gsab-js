@@ -1,4 +1,3 @@
-/** Client-side SheetManager guardrails in the Python gsab JSON profile format. */
 import { PolicyError, ValidationError } from "./errors";
 
 export type CanonicalShareRole = "reader" | "commenter" | "writer";
@@ -135,9 +134,7 @@ export class AccessPolicy {
       if (result && typeof (result as Promise<void>).catch === "function") {
         void (result as Promise<void>).catch(() => {});
       }
-    } catch {
-      // Visibility must never break the operation it observes.
-    }
+    } catch {}
   }
 
   /** Exact snake_case JSON profile format used by Python gsab. The activity hook is not serialized. */
@@ -184,7 +181,6 @@ export class AccessPolicy {
   }
 }
 
-/** Normalize an AccessPolicy instance or camelCase options object. */
 export function normalizeAccessPolicy(policy?: AccessPolicy | AccessPolicyOptions | null): AccessPolicy | undefined {
   if (policy == null) return undefined;
   return policy instanceof AccessPolicy ? policy : new AccessPolicy(policy);

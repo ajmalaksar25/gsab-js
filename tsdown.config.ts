@@ -2,8 +2,8 @@ import { defineConfig } from "tsdown";
 
 const shared = {
   dts: true,
-  platform: "neutral" as const, // isomorphic: no Node-only globals baked in
-  external: [/^node:/, "@google-cloud/local-auth", "google-auth-library"], // Node builtins and lazy optional auth deps
+  platform: "neutral" as const,
+  external: [/^node:/, "@google-cloud/local-auth", "google-auth-library"],
 };
 
 export default defineConfig([
@@ -16,7 +16,7 @@ export default defineConfig([
   {
     ...shared,
     entry: ["src/cli.ts"],
-    format: ["esm"], // the bin is ESM-only; don't emit unused cli.cjs/.d.ts/.d.cts
+    format: ["esm"],
     dts: false,
     clean: false,
     platform: "node",

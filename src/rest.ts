@@ -1,4 +1,3 @@
-/** Authenticated Google REST calls (Sheets v4 + Drive v3) for the write path. */
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 import { fetchWithRetry } from "./http";
@@ -6,7 +5,6 @@ import { fetchWithRetry } from "./http";
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE = "https://www.googleapis.com/drive/v3";
 
-/** Idempotent methods are safe to retry; a repeated POST/PATCH can double-apply a write. */
 const RETRYABLE_METHODS = new Set(["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]);
 
 export interface ApiOptions {
@@ -15,11 +13,9 @@ export interface ApiOptions {
   retries?: number;
   baseDelay?: number;
   timeout?: number;
-  /** Token provider used for a one-time invalidate-and-refresh retry after a 401. */
   auth?: Credentials;
 }
 
-/** Pull the human-readable message and machine-readable reasons out of a Google JSON error. */
 function detailFrom(text: string): string {
   try {
     const err = JSON.parse(text)?.error;
@@ -61,12 +57,10 @@ function requireToken(token: string | null): string {
   return token;
 }
 
-/** Call the Sheets v4 API. */
 export function sheetsApi(token: string | null, path: string, opts: ApiOptions = {}): Promise<any> {
   return apiFetch(`${SHEETS}${path}`, requireToken(token), opts);
 }
 
-/** Call the Drive v3 API. */
 export function driveApi(token: string | null, path: string, opts: ApiOptions = {}): Promise<any> {
   return apiFetch(`${DRIVE}${path}`, requireToken(token), opts);
 }

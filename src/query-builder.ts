@@ -1,4 +1,3 @@
-/** Injection-safe server-side gviz query construction. */
 import { ValidationError } from "./errors";
 import { FieldType } from "./schema";
 import type { Row, SheetManager } from "./manager";
@@ -33,7 +32,6 @@ const OPERATORS = new Set<QueryOperator>([
 ]);
 
 function quoteString(value: string): string {
-  // gviz escapes string content with backslashes, not SQL-style doubled quotes.
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 

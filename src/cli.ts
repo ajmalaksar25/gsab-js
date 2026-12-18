@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/** `npx gsab-js` deploy-setup CLI. */
 import { deployEnv, refreshTokenAuth } from "./node";
 
 const cmd = process.argv[2];

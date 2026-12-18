@@ -39,8 +39,6 @@ const OPERATORS: Record<string, (a: any, t: any) => boolean> = {
   },
 };
 
-/** Plain objects and Dates are compared by value; only an object whose keys are all operators
- *  is treated as an operator map. */
 function isOperatorMap(cond: unknown): boolean {
   if (!cond || typeof cond !== "object" || Array.isArray(cond) || cond instanceof Date) return false;
   const keys = Object.keys(cond);
@@ -55,7 +53,6 @@ export function matchesFilters(record: Row, filters: Record<string, unknown>, sc
       for (const [op, target] of Object.entries(cond as Record<string, unknown>)) {
         const fn = OPERATORS[op];
         if (!fn) throw new ValidationError(`Unknown filter operator: ${op}.`);
-        // Coerce comparison values to the field type so wire-format strings match typed cells.
         let cmp: unknown = target;
         if ((op === "$in" || op === "$nin") && Array.isArray(target)) {
           cmp = target.map((t) => coerceValue(t, type));
@@ -86,7 +83,6 @@ export function chunks<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-/** 500 rows/ranges per request stays well under Sheets URL and payload limits. */
 export const WRITE_CHUNK_SIZE = 500;
 
 export function isRecord(value: unknown): value is Row {
@@ -149,7 +145,6 @@ export function sortRows(rows: Row[], terms: SortTerm[]): Row[] {
       if (valuesEqual(av, bv)) continue;
       const aNull = av === null || av === undefined;
       const bNull = bv === null || bv === undefined;
-      // Nulls sort last under both ascending and descending keys.
       if (aNull || bNull) return aNull ? 1 : -1;
       const cmp = compareCellValues(av, bv);
       if (cmp) return desc ? -cmp : cmp;
@@ -214,8 +209,6 @@ interface UniqueAssignment {
   ownRows: ReadonlySet<number>;
 }
 
-/** Validate only the rows a write touches against their post-write final state.
- *  Pre-existing duplicate values elsewhere in the sheet are left alone. */
 export function assertUniqueFinalStates<TRow extends Row>(args: {
   schema?: Schema;
   rows: readonly GridRow<TRow>[];

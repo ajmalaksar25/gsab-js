@@ -1,4 +1,3 @@
-/** React bindings for live sheets and reactive gviz queries. */
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -37,7 +36,6 @@ interface Store<TRow extends Row = Row> {
   refresh: () => Promise<void>;
 }
 
-/** Serialize option values for dependency keys, including object key order and RegExp identity. */
 function serializeForDeps(v: unknown): string {
   if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
   if (v instanceof Date) return `Date(${v.toISOString()})`;
@@ -84,21 +82,16 @@ function makeStore<TRow extends Row>(
   const attach = () => {
     attachGeneration += 1;
     const generation = attachGeneration;
-    if (!enabled) return; // disabled queries never subscribe or fetch
+    if (!enabled) return;
     offs.push(
       cache.on("ready", (rows) => set({ rows, loading: false, error: undefined })),
       cache.on("change", () => set({ rows: cache.all(), error: undefined })),
-      // A successful no-change poll emits no `change`; still clear a stale error.
       cache.on("sync", () => {
         if (state.error !== undefined) set({ error: undefined });
       }),
       cache.on("error", (error) => set({ error })),
     );
-    // A shared cache may have synced between our render and this subscribe — catch up.
     if (cache.loaded) set({ rows: cache.all(), loading: false });
-    // Start our own cache always (idempotent); a shared one only if it was never started —
-    // a cache the caller deliberately stopped stays stopped. Concurrent start() calls share
-    // one load, so StrictMode's remount doesn't double-read.
     if (owned || (!cache.running && !cache.loaded)) {
       cache.start().then(
         () => {
@@ -107,7 +100,6 @@ function makeStore<TRow extends Row>(
           }
         },
         (error) => {
-          // A detached (StrictMode/unmounted) store must not swallow or apply a stale rejection.
           if (generation === attachGeneration) set({ error, loading: false });
         },
       );
@@ -115,7 +107,7 @@ function makeStore<TRow extends Row>(
   };
 
   const detach = () => {
-    attachGeneration += 1; // stale-start guards below compare against this
+    attachGeneration += 1;
     for (const off of offs.splice(0)) off();
     if (owned) cache.stop();
   };
@@ -136,9 +128,6 @@ function makeStore<TRow extends Row>(
       if (!enabled) return;
       const generation = attachGeneration;
       try {
-        // If the poller never got going (failed initial load), retry the whole start —
-        // a bare refresh() would fetch rows but leave the cache unpolled forever. This
-        // applies to shared caches too, not just hook-owned ones.
         if (!cache.running && !cache.loaded) await cache.start();
         else await cache.refresh();
         if (generation === attachGeneration) {
@@ -159,8 +148,6 @@ export function useSheet<T extends Row = Row>(
   const { interval, key, enabled = true } = opts;
   const filtersKey = serializeForDeps(opts.filters ?? null);
   const initialDataKey = serializeForDeps(opts.initialData ?? null);
-  // Recreate the store only when the source or a meaningful option actually changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const store = useMemo(
     () => makeStore(source, opts),
     [source, interval, key, enabled, filtersKey, initialDataKey],
@@ -221,7 +208,7 @@ export function useQuery<TRow extends Row = Row>(
 
   useEffect(() => {
     if (!enabled) {
-      request.current += 1; // supersede an in-flight request so it cannot write after disable
+      request.current += 1;
       setState((prev) => ({ ...prev, loading: false }));
       return;
     }
@@ -230,7 +217,7 @@ export function useQuery<TRow extends Row = Row>(
     if (interval <= 0) return;
     const timer = setInterval(() => void refresh(), interval);
     return () => {
-      request.current += 1; // supersede the in-flight request for this sql/manager generation
+      request.current += 1;
       clearInterval(timer);
     };
   }, [manager, sql, interval, enabled, refresh]);

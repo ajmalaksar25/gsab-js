@@ -62,7 +62,6 @@ test("package exports include gsab-js/auth and Google auth libraries are optiona
   assert.equal(typeof rootBundle.defineSchema, "function");
   assert.equal(typeof nodeBundle.loopbackAuth, "function");
 
-  // CJS consumers keep working too (backwards compatibility for require("gsab-js")).
   const require = createRequire(import.meta.url);
   for (const subpath of ["index.cjs", "auth.cjs", "node.cjs", "react.cjs"]) {
     const mod = require(join(root, "dist", subpath));

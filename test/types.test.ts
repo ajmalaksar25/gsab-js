@@ -48,8 +48,6 @@ void inferenceChecks;
 
 const db = connect("1abcDEF-_xyz").sheet(users);
 
-// Compile-time inference checks. This function is intentionally never called; `npm run check`
-// is the test harness for these types.
 async function compileTimeApiTypes() {
   const rows = await db.read({ age: { $gte: 30 }, plan: "pro" });
   const id: number = rows[0].id;
@@ -145,7 +143,6 @@ test("plain Schema and schemaless sheet() remain Row-compatible", async () => {
   const plain = new Schema({ name: "plain", fields: { id: { type: "integer" } } });
   const plainDb = connect("1abcDEF-_xyz").sheet(plain);
   const schemaless = connect("1abcDEF-_xyz").sheet();
-  // These are compile-time Row assignability checks; no network call is made.
   const plainRows: Record<string, unknown>[] = [] as Awaited<ReturnType<typeof plainDb.read>>;
   const schemalessRows: Record<string, unknown>[] = [] as Awaited<ReturnType<typeof schemaless.read>>;
   assert.deepEqual(plainRows, []);

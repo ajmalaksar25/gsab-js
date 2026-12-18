@@ -71,7 +71,7 @@ test("refreshTokenAuth treats tokens inside the 60s expiry margin as expired", a
     async (calls) => {
       const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
       assert.equal(await auth.getToken(), "short-1");
-      assert.equal(await auth.getToken(), "short-2"); // 30s < 60s margin: not reusable
+      assert.equal(await auth.getToken(), "short-2");
       assert.equal(calls.length, 2);
     },
   );
@@ -181,7 +181,7 @@ test("serviceAccountAuth accepts a key object and uses its token_uri", async () 
       const auth = serviceAccountAuth({
         key: {
           client_email: "svc@example.iam.gserviceaccount.com",
-          private_key: pem.replace(/\n/g, "\\n"), // secret stores often preserve escaped newlines
+          private_key: pem.replace(/\n/g, "\\n"),
           token_uri: "https://oauth2.example.test/token",
         },
         scopes: "scope-one scope-two",

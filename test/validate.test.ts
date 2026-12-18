@@ -59,7 +59,7 @@ test("integer/float reject non-finite, fractional, boolean, array and empty-stri
     assert.throws(() => validateRecord(numeric, { f: bad }, true), ValidationError, `f=${String(bad)}`);
   }
   validateRecord(numeric, { i: 3, f: 3.9 }, true);
-  validateRecord(numeric, { i: "3", f: "3.9" }, true); // wire-format numeric strings remain valid
+  validateRecord(numeric, { i: "3", f: "3.9" }, true);
 });
 
 test("boolean, date, datetime and json values are type-validated", () => {

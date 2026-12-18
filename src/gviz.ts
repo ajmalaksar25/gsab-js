@@ -1,8 +1,3 @@
-/** Server-side querying via the Google Visualization API (gviz).
- *
- *  Pushes filtering / sorting / aggregation to Google's servers (a SQL subset) instead
- *  of fetching every row. On a PUBLIC sheet this needs no auth and works cross-origin in
- *  the browser; on a private sheet, pass an OAuth access token. */
 import { AuthError, PermissionDeniedError, ValidationError } from "./errors";
 import type { Credentials } from "./connection";
 import type { Row } from "./manager";
@@ -15,8 +10,6 @@ interface GvizMeta {
   url?: string;
 }
 
-/** Classify an HTML response: a login redirect needs auth; other HTML means the sheet
- *  isn't visible to this account (gviz returns HTML, not JSON, in both cases). */
 function htmlError(text: string, meta?: GvizMeta): AuthError | PermissionDeniedError | null {
   const trimmed = text.trimStart().toLowerCase();
   const looksHtml = trimmed.startsWith("<");
@@ -88,7 +81,6 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
   return rows;
 }
 
-/** Build the gviz request URL (sql + sheet are URL-encoded; tqx kept literal). */
 export function buildGvizUrl(id: string, sql: string, sheet?: string, headers = 1): string {
   const enc = encodeURIComponent;
   let qs = `tq=${enc(sql)}&tqx=out:json&headers=${headers}`;
@@ -102,15 +94,11 @@ export interface GvizOptions {
   retries?: number;
   baseDelay?: number;
   timeout?: number;
-  /** Drop header-less columns (used by read() so a SELECT * skips blank grid columns). */
   dropUnlabeled?: boolean;
-  /** Abort the query (used by watch()). */
   signal?: AbortSignal;
-  /** Token provider used for a one-time invalidate-and-refresh retry after a 401. */
   auth?: Credentials;
 }
 
-/** Execute a gviz query, retrying transient failures and mapping final failures to GSAB errors. */
 export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
   const resp = await fetchWithRetry(buildGvizUrl(id, sql, opts.sheet), {
     token: opts.token,
