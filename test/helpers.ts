@@ -38,6 +38,31 @@ export async function withFetch<T>(
   }
 }
 
+export function onceThen(
+  first: () => Promise<Response> | Response,
+  then: () => Promise<Response> | Response,
+): () => Promise<Response> | Response {
+  let calls = 0;
+  return () => (calls++ === 0 ? first() : then());
+}
+
+export function refreshingAuth() {
+  const auth = {
+    invalidations: 0,
+    invalidate() {
+      auth.invalidations += 1;
+    },
+    async getToken() {
+      return auth.invalidations ? "FRESH" : "STALE";
+    },
+  };
+  return auth;
+}
+
+export function authorizations(calls: Call[]): (string | undefined)[] {
+  return calls.map((c) => (c.init.headers as Record<string, string> | undefined)?.Authorization);
+}
+
 export function appendCalls(calls: Call[]): Call[] {
   return calls.filter((c) => c.url.includes(":append"));
 }
@@ -111,18 +136,24 @@ export function makeSchema(fields: Schema["fields"], name = "users"): Schema {
   return new Schema({ name, fields });
 }
 
-export function userSchema(): Schema {
-  return makeSchema({
-    id: { type: "integer", primaryKey: true },
-    name: { type: "string", required: true },
-    plan: { type: "string", default: "free" },
-  });
+export function userSchema(name = "users"): Schema {
+  return makeSchema(
+    {
+      id: { type: "integer", primaryKey: true },
+      name: { type: "string", required: true },
+      plan: { type: "string", default: "free" },
+    },
+    name,
+  );
+}
+
+export function wideSchema(name: string, columns = 28): Schema {
+  return makeSchema(Object.fromEntries(Array.from({ length: columns }, (_, i) => [`f${i}`, { type: "string" as const }])), name);
 }
 
 export function sheetFor(schema: Schema, policy?: AccessPolicy, spreadsheetId = SID) {
   return connect({ spreadsheetId, auth: { getToken: async () => "TOK" }, policy }).sheet(schema);
 }
-
 
 export function richSchema(): Schema {
   return makeSchema({
@@ -152,6 +183,7 @@ export const RICH_GVIZ_ROWS = [
   [2, "Linus", "linus@x", "free", 30, false, '{"b":2,"a":1}', "other", "linus", ""],
   [3, "Grace", "grace@x", "team", 40, true, '{"x":1}', "world peace", null, null],
 ];
+export const RICH_MOCK = { grid: RICH_GRID, gvizRows: RICH_GVIZ_ROWS };
 
 export function peopleSchema(): Schema {
   return makeSchema({
@@ -177,6 +209,7 @@ export const PEOPLE_GVIZ_ROWS = [
   [2, "Linus", 30, false, "Date(1994,0,1)", "Date(2024,0,2,10,0,0)", "linus@x"],
   [3, "Grace", 40, true, "Date(1984,0,1)", "Date(2024,0,3,10,0,0)", "grace@x"],
 ];
+export const PEOPLE_MOCK = { grid: PEOPLE_GRID, gvizRows: PEOPLE_GVIZ_ROWS };
 
 export function fakeManager(rows: any[]) {
   return { schema: { primaryKey: "id" }, rows, async read() { return this.rows; } } as any;

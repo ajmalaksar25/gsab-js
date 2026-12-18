@@ -65,16 +65,33 @@ export function formatGvizLiteral(value: unknown): string {
   );
 }
 
+const TEXT_OPERATORS: Partial<Record<QueryOperator, string>> = {
+  contains: "contains",
+  starts_with: "starts with",
+  ends_with: "ends with",
+};
+
+function nonNegativeInteger(n: number, what: string): number {
+  if (!Number.isInteger(n) || n < 0) throw new ValidationError(`Query ${what} must be a non-negative integer.`);
+  return n;
+}
+
 function validDateParts(y: number, m: number, d: number): boolean {
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
+function isoString(value: Date): string {
+  if (Number.isNaN(value.getTime())) throw new ValidationError("Invalid Date value in query.");
+  return value.toISOString();
+}
+
+function isoDateTime(value: Date): string {
+  return isoString(value).slice(0, 19).replace("T", " ");
+}
+
 function dateOnly(value: unknown): string {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) throw new ValidationError("Invalid Date value in query.");
-    return value.toISOString().slice(0, 10);
-  }
+  if (value instanceof Date) return isoString(value).slice(0, 10);
   const text = String(value);
   const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match || !validDateParts(Number(match[1]), Number(match[2]), Number(match[3]))) {
@@ -84,15 +101,12 @@ function dateOnly(value: unknown): string {
 }
 
 function dateTime(value: unknown): string {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) throw new ValidationError("Invalid Date value in query.");
-    return value.toISOString().slice(0, 19).replace("T", " ");
-  }
+  if (value instanceof Date) return isoDateTime(value);
   const text = String(value);
   const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (!match) {
     const parsed = new Date(text);
-    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 19).replace("T", " ");
+    if (!Number.isNaN(parsed.getTime())) return isoDateTime(parsed);
     throw new ValidationError(`Invalid datetime literal ${JSON.stringify(text)} — expected YYYY-MM-DD HH:MM:SS.`);
   }
   const [, y, mo, d, h, mi, sec = "00"] = match;
@@ -105,10 +119,6 @@ function dateTime(value: unknown): string {
     throw new ValidationError(`Invalid datetime literal ${JSON.stringify(text)}.`);
   }
   return `${y}-${mo}-${d} ${h}:${mi}:${sec}`;
-}
-
-function primitiveLiteral(value: unknown): string {
-  return formatGvizLiteral(value);
 }
 
 /** A chainable gviz query builder bound to one schema-typed sheet. */
@@ -129,7 +139,7 @@ export class QueryBuilder<TRow extends Row = Row> {
     const type = this.manager.schema?.fields[field]?.type;
     if (type === FieldType.DATE) return `date ${quoteString(dateOnly(value))}`;
     if (type === FieldType.DATETIME) return `datetime ${quoteString(dateTime(value))}`;
-    return primitiveLiteral(value);
+    return formatGvizLiteral(value);
   }
 
   /** Add one ANDed condition. `is_null` and `is_not_null` take no value. */
@@ -152,13 +162,10 @@ export class QueryBuilder<TRow extends Row = Row> {
       this.wheres.push(`(${values.map((v) => `${column} = ${this.literal(field, v)}`).join(" OR ")})`);
       return this;
     }
-    const sqlOp =
-      op === "contains" ? "contains" : op === "starts_with" ? "starts with" : op === "ends_with" ? "ends with" : op;
-    const literal =
-      op === "contains" || op === "starts_with" || op === "ends_with"
-        ? primitiveLiteral(String(value))
-        : this.literal(field, value);
-    this.wheres.push(`${column} ${sqlOp} ${literal}`);
+    const textOp = TEXT_OPERATORS[op];
+    this.wheres.push(
+      textOp ? `${column} ${textOp} ${formatGvizLiteral(String(value))}` : `${column} ${op} ${this.literal(field, value)}`,
+    );
     return this;
   }
 
@@ -171,15 +178,13 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   /** Limit rows returned. Must be a non-negative integer. */
   limit(n: number): this {
-    if (!Number.isInteger(n) || n < 0) throw new ValidationError("Query limit must be a non-negative integer.");
-    this.rowLimit = n;
+    this.rowLimit = nonNegativeInteger(n, "limit");
     return this;
   }
 
   /** Skip rows before returning results. Must be a non-negative integer. */
   offset(n: number): this {
-    if (!Number.isInteger(n) || n < 0) throw new ValidationError("Query offset must be a non-negative integer.");
-    this.rowOffset = n;
+    this.rowOffset = nonNegativeInteger(n, "offset");
     return this;
   }
 
@@ -197,6 +202,6 @@ export class QueryBuilder<TRow extends Row = Row> {
   /** Execute the query server-side and parse rows through the manager's validator when one is configured. */
   async run(opts: { signal?: AbortSignal } = {}): Promise<TRow[]> {
     const rows = (await this.manager.query(this.toSql(), opts)) as TRow[];
-    return this.manager._parseReadRows(rows, "query row");
+    return this.manager["_parseReadRows"](rows, "query row");
   }
 }

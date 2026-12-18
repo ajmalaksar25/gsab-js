@@ -4,15 +4,14 @@ import { test } from "node:test";
 import { APIError, ConnectionError, PermissionDeniedError, QuotaExceededError } from "../src/errors.ts";
 import { sheetsApi } from "../src/rest.ts";
 import { backoffDelay, retryAfterMs } from "../src/util.ts";
-import { jsonResponse, withFetch } from "./helpers.ts";
+import { authorizations, jsonResponse, onceThen, refreshingAuth, withFetch } from "./helpers.ts";
 
 const api = (method = "GET", opts: Record<string, unknown> = {}) =>
   sheetsApi("TOK", "/x", { method, body: method === "GET" ? undefined : {}, retries: 4, baseDelay: 0, ...opts });
 
 test("idempotent methods retry transient failures; non-idempotent POSTs do not", async () => {
-  let n = 0;
   await withFetch(
-    () => (++n === 1 ? jsonResponse({ error: { message: "boom" } }, 500) : jsonResponse({ ok: true })),
+    onceThen(() => jsonResponse({ error: { message: "boom" } }, 500), () => jsonResponse({ ok: true })),
     async (calls) => {
       assert.deepEqual(await sheetsApi("TOK", "/x", { retries: 2, baseDelay: 0 }), { ok: true });
       assert.equal(calls.length, 2);
@@ -33,9 +32,8 @@ test("idempotent methods retry transient failures; non-idempotent POSTs do not",
     assert.equal(calls.length, 1);
   });
 
-  n = 0;
   await withFetch(
-    () => (++n === 1 ? Promise.reject(new TypeError("offline")) : jsonResponse({ ok: true })),
+    onceThen(() => Promise.reject(new TypeError("offline")), () => jsonResponse({ ok: true })),
     async (calls) => {
       assert.deepEqual(await sheetsApi("TOK", "/x", { method: "PUT", body: {}, retries: 1, baseDelay: 0 }), { ok: true });
       assert.equal(calls.length, 2);
@@ -44,11 +42,10 @@ test("idempotent methods retry transient failures; non-idempotent POSTs do not",
 });
 
 test("Google rate-limit 403 reasons retry; permission 403s do not", async () => {
-  let n = 0;
-  const limited = () =>
-    ++n === 1
-      ? jsonResponse({ error: { errors: [{ reason: "rateLimitExceeded" }], message: "slow down" } }, 403)
-      : jsonResponse({ ok: true });
+  const limited = onceThen(
+    () => jsonResponse({ error: { errors: [{ reason: "rateLimitExceeded" }], message: "slow down" } }, 403),
+    () => jsonResponse({ ok: true }),
+  );
   await withFetch(limited, async (calls) => {
     assert.deepEqual(await sheetsApi("TOK", "/x", { retries: 1, baseDelay: 0 }), { ok: true });
     assert.equal(calls.length, 2);
@@ -80,42 +77,23 @@ test("an exhausted rate-limit 403 still maps to QuotaExceededError from its reas
 });
 
 test("idempotent GET invalidates and refreshes once after a 401", async () => {
-  let refreshed = false;
-  let invalidateCalls = 0;
-  const auth = {
-    invalidate() {
-      invalidateCalls += 1;
-      refreshed = true;
-    },
-    async getToken() {
-      return refreshed ? "FRESH" : "STALE";
-    },
-  };
-  let n = 0;
+  const auth = refreshingAuth();
   await withFetch(
-    () => (++n === 1 ? jsonResponse({ error: { message: "expired" } }, 401) : jsonResponse({ ok: true })),
+    onceThen(() => jsonResponse({ error: { message: "expired" } }, 401), () => jsonResponse({ ok: true })),
     async (calls) => {
       assert.deepEqual(await sheetsApi("STALE", "/x", { auth, retries: 0 }), { ok: true });
       assert.equal(calls.length, 2);
-      assert.equal(invalidateCalls, 1);
-      assert.deepEqual(calls.map((c) => (c.init.headers as Record<string, string>).Authorization), ["Bearer STALE", "Bearer FRESH"]);
+      assert.equal(auth.invalidations, 1);
+      assert.deepEqual(authorizations(calls), ["Bearer STALE", "Bearer FRESH"]);
     },
   );
 });
 
 test("non-idempotent POST does not invalidate or retry after a 401", async () => {
-  let invalidateCalls = 0;
-  const auth = {
-    invalidate() {
-      invalidateCalls += 1;
-    },
-    async getToken() {
-      return "FRESH";
-    },
-  };
+  const auth = refreshingAuth();
   await withFetch(() => jsonResponse({ error: { message: "expired" } }, 401), async (calls) => {
     await assert.rejects(() => sheetsApi("STALE", "/x", { method: "POST", body: {}, auth, retries: 4, baseDelay: 0 }), /Not authenticated/);
     assert.equal(calls.length, 1);
-    assert.equal(invalidateCalls, 0);
+    assert.equal(auth.invalidations, 0);
   });
 });

@@ -29,17 +29,14 @@ function detailFrom(text: string): string {
   }
 }
 
-async function apiFetch(url: string, initialToken: string, opts: ApiOptions = {}): Promise<any> {
-  const { method = "GET", body, retries = 4, baseDelay = 500, timeout = 30000, auth } = opts;
+async function apiFetch(url: string, token: string, opts: ApiOptions = {}): Promise<any> {
+  const { method = "GET", body, ...retry } = opts;
   const resp = await fetchWithRetry(url, {
-    token: initialToken,
-    auth,
+    ...retry,
+    token,
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    retries,
-    baseDelay,
-    timeout,
     idempotent: RETRYABLE_METHODS.has(method.toUpperCase()),
     errorDetail: (text, r) => detailFrom(text) || r.statusText,
   });

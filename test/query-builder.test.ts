@@ -3,10 +3,9 @@ import { test } from "node:test";
 
 import { ValidationError } from "../src/errors.ts";
 import { QueryBuilder, formatGvizLiteral } from "../src/query-builder.ts";
-import { PEOPLE_GRID, PEOPLE_GVIZ_ROWS, PEOPLE_HEADERS, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { PEOPLE_MOCK, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
 
 const db = () => sheetFor(peopleSchema());
-const mock = { grid: PEOPLE_GRID, headers: PEOPLE_HEADERS, gvizRows: PEOPLE_GVIZ_ROWS };
 
 test("QueryBuilder generates injection-safe translated gviz SQL", () => {
   const builder = db()
@@ -57,7 +56,7 @@ test("QueryBuilder generates injection-safe translated gviz SQL", () => {
 });
 
 test("QueryBuilder runs through manager.query and returns rows", async () => {
-  await withSheets(mock, async (calls) => {
+  await withSheets(PEOPLE_MOCK, async (calls) => {
     const rows = await db().select("id", "name").where("id", "=", 1).run();
     assert.equal(rows.length, 3);
     const url = new URL(calls.find((c) => c.url.includes("/gviz/tq"))!.url);

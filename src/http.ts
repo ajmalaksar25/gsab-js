@@ -1,4 +1,4 @@
-import { ConnectionError, errorForStatus, RETRYABLE_STATUSES } from "./errors";
+import { AuthError, ConnectionError, errorForStatus, RETRYABLE_STATUSES } from "./errors";
 import { backoffDelay, drainBody, requestSignal, retryAfterMs, sleep } from "./util";
 
 export interface TokenRefresher {
@@ -28,6 +28,19 @@ export function isRateLimitError(text: string): boolean {
 }
 
 export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}): Promise<Response> {
+  try {
+    return await fetchWithBackoff(url, opts, opts.token);
+  } catch (e) {
+    const { auth, idempotent = true } = opts;
+    if (!(e instanceof AuthError) || !idempotent || !auth?.invalidate) throw e;
+    auth.invalidate();
+    const fresh = await auth.getToken();
+    if (!fresh || fresh === opts.token) throw e;
+    return fetchWithBackoff(url, opts, fresh);
+  }
+}
+
+async function fetchWithBackoff(url: string, opts: RetryFetchOptions, token?: string | null): Promise<Response> {
   const {
     method = "GET",
     headers = {},
@@ -36,17 +49,14 @@ export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}):
     baseDelay = 500,
     timeout = 30000,
     signal,
-    auth,
     idempotent = true,
     networkError = (e) => `Network error calling Google (${(e as Error).message}). Check your connection and try again.`,
     errorDetail = (text, resp) => text.slice(0, 200).trim() || resp.statusText,
   } = opts;
-  let token = opts.token;
-  let refreshedUnauthorized = false;
+  const requestHeaders = token ? { ...headers, Authorization: `Bearer ${token}` } : headers;
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const requestHeaders = { ...headers };
-    if (token) requestHeaders.Authorization = `Bearer ${token}`;
+    const canRetry = idempotent && attempt < retries;
     const linked = requestSignal(timeout, signal);
     let resp: Response;
     try {
@@ -54,42 +64,25 @@ export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}):
     } catch (e) {
       linked.cleanup();
       if (signal?.aborted) throw e;
-      if (idempotent && attempt < retries) {
+      if (canRetry) {
         await sleep(backoffDelay(baseDelay, attempt), signal);
         continue;
       }
       throw new ConnectionError(networkError(e), { cause: e });
     }
     linked.cleanup();
-    if (resp.status === 401 && idempotent && !refreshedUnauthorized && auth?.invalidate) {
-      refreshedUnauthorized = true;
-      auth.invalidate();
-      const fresh = await auth.getToken();
-      if (fresh && fresh !== token) {
-        await drainBody(resp);
-        token = fresh;
-        attempt -= 1;
-        continue;
-      }
+    if (resp.status < 400) return resp;
+    if (canRetry && RETRYABLE_STATUSES.has(resp.status)) {
+      await drainBody(resp);
+      await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
+      continue;
     }
-    if (resp.status >= 400) {
-      let text: string | undefined;
-      if (idempotent && attempt < retries && RETRYABLE_STATUSES.has(resp.status)) {
-        await drainBody(resp);
-        await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
-        continue;
-      }
-      if (resp.status === 403) {
-        text = await resp.text();
-        if (isRateLimitError(text) && idempotent && attempt < retries) {
-          await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
-          continue;
-        }
-      }
-      text ??= await resp.text();
-      throw errorForStatus(resp.status, errorDetail(text, resp));
+    const text = await resp.text();
+    if (canRetry && resp.status === 403 && isRateLimitError(text)) {
+      await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
+      continue;
     }
-    return resp;
+    throw errorForStatus(resp.status, errorDetail(text, resp));
   }
   throw new ConnectionError("Request failed after retries.");
 }

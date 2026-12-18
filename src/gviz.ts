@@ -12,27 +12,18 @@ interface GvizMeta {
 
 function htmlError(text: string, meta?: GvizMeta): AuthError | PermissionDeniedError | null {
   const trimmed = text.trimStart().toLowerCase();
-  const looksHtml = trimmed.startsWith("<");
-  const url = (meta?.url ?? "").toLowerCase();
-  if (!looksHtml && !url.includes("accounts.google.com")) return null;
-  if (
-    url.includes("accounts.google.com") ||
-    meta?.redirected ||
-    trimmed.includes("sign in") ||
-    trimmed.includes("servicelogin")
-  ) {
+  const onLoginPage = (meta?.url ?? "").toLowerCase().includes("accounts.google.com");
+  if (!trimmed.startsWith("<") && !onLoginPage) return null;
+  if (onLoginPage || meta?.redirected || trimmed.includes("sign in") || trimmed.includes("servicelogin")) {
     return new AuthError(
       "The sheet redirected to a Google sign-in page — the token is missing, expired, or the sheet " +
         "is private. Sign in again or share the sheet publicly.",
     );
   }
-  if (looksHtml) {
-    return new PermissionDeniedError(
-      "Google returned an HTML page instead of query results — this account likely can't open the " +
-        "spreadsheet. Check access and scopes.",
-    );
-  }
-  return null;
+  return new PermissionDeniedError(
+    "Google returned an HTML page instead of query results — this account likely can't open the " +
+      "spreadsheet. Check access and scopes.",
+  );
 }
 
 /** Parse the JSONP-wrapped gviz payload (a leading `google.visualization.Query.setResponse({...})`
@@ -55,7 +46,7 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
     );
   }
   if (payload.status === "error") {
-    const err = (payload.errors && payload.errors[0]) || {};
+    const err = payload.errors?.[0] ?? {};
     const msg = err.detailed_message || err.message || "invalid query";
     throw new ValidationError(`Query rejected by Google: ${msg}. Columns are referenced by letter.`);
   }
@@ -66,19 +57,16 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
       labeled: Boolean(c.label),
     }),
   );
-  const rows: Row[] = [];
-  for (const r of table.rows || []) {
-    const cells = r.c || [];
+  return (table.rows || []).map((r: { c?: ({ v?: unknown } | null)[] }) => {
     const row: Row = {};
     cols.forEach((col, i) => {
       // A SELECT * over a grid with blank trailing columns yields header-less columns;
       // drop them on the read path (they have no header label).
       if (dropUnlabeled && !col.labeled) return;
-      row[col.label] = cells[i] ? (cells[i].v ?? null) : null;
+      row[col.label] = r.c?.[i]?.v ?? null;
     });
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }
 
 export function buildGvizUrl(id: string, sql: string, sheet?: string, headers = 1): string {

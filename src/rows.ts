@@ -45,7 +45,7 @@ function isOperatorMap(cond: unknown): boolean {
   return keys.length > 0 && keys.every((k) => k.startsWith("$"));
 }
 
-export function matchesFilters(record: Row, filters: Record<string, unknown>, schema?: Schema): boolean {
+export function matchesFilters(record: Row, filters: object, schema?: Schema): boolean {
   for (const [field, cond] of Object.entries(filters)) {
     const type = schema?.fields[field]?.type;
     const actual = record[field];
@@ -176,7 +176,7 @@ export function projectRows(rows: Row[], projection: readonly string[]): Row[] {
   });
 }
 
-export function canonicalUniqueValue(schema: Schema, field: string, value: unknown): string | null {
+function canonicalUniqueValue(schema: Schema, field: string, value: unknown): string | null {
   if (value == null || value === "") return null;
   return JSON.stringify(fromCell(value, schema.fields[field].type));
 }
@@ -203,10 +203,9 @@ export function assertUniqueInsertValues(existing: readonly Row[], incoming: rea
 }
 
 interface UniqueAssignment {
-  field: string;
   canon: string;
   value: unknown;
-  ownRows: ReadonlySet<number>;
+  ownRow?: number;
 }
 
 export function assertUniqueFinalStates<TRow extends Row>(args: {
@@ -216,54 +215,44 @@ export function assertUniqueFinalStates<TRow extends Row>(args: {
   inserts?: readonly Row[];
   operation?: "update" | "upsert";
 }): void {
-  const { schema, rows } = args;
+  const { schema, rows, updatesByRow = new Map<number, Row>(), inserts = [], operation } = args;
   if (!schema?.uniqueFields.length) return;
-  const updatesByRow = args.updatesByRow ?? new Map<number, Row>();
-  const inserts = args.inserts ?? [];
-  const assignments: UniqueAssignment[] = [];
 
   for (const field of schema.uniqueFields) {
-    for (const insert of inserts) {
-      if (!Object.prototype.hasOwnProperty.call(insert, field)) continue;
-      const canon = canonicalUniqueValue(schema, field, insert[field]);
-      if (canon != null) assignments.push({ field, canon, value: insert[field], ownRows: new Set() });
-    }
-    for (const [rowIndex, changes] of updatesByRow) {
-      if (!Object.prototype.hasOwnProperty.call(changes, field)) continue;
+    const assignments: UniqueAssignment[] = [];
+    const assign = (changes: Row, ownRow?: number) => {
+      if (!Object.hasOwn(changes, field)) return;
       const canon = canonicalUniqueValue(schema, field, changes[field]);
-      if (canon != null) assignments.push({ field, canon, value: changes[field], ownRows: new Set([rowIndex]) });
-    }
-  }
+      if (canon != null) assignments.push({ canon, value: changes[field], ownRow });
+    };
+    for (const insert of inserts) assign(insert);
+    for (const [rowIndex, changes] of updatesByRow) assign(changes, rowIndex);
 
-  for (const field of schema.uniqueFields) {
-    const fieldAssignments = assignments.filter((assignment) => assignment.field === field);
     const counts = new Map<string, { count: number; value: unknown }>();
-    for (const assignment of fieldAssignments) {
-      const current = counts.get(assignment.canon) ?? { count: 0, value: assignment.value };
+    for (const { canon, value } of assignments) {
+      const current = counts.get(canon) ?? { count: 0, value };
       current.count += 1;
-      counts.set(assignment.canon, current);
+      counts.set(canon, current);
     }
     for (const [canon, { count, value }] of counts) {
       if (count > 1) {
         throw new DuplicateKeyError(
-          args.operation === "upsert"
+          operation === "upsert"
             ? `Duplicate value for unique field '${field}': ${JSON.stringify(value)} appears more than once in this batch.`
             : `Cannot set unique field '${field}' to the same value on ${count} rows (${canon}).`,
         );
       }
     }
 
-    for (const assignment of fieldAssignments) {
+    for (const assignment of assignments) {
       for (const row of rows) {
-        if (assignment.ownRows.has(row.rowIndex)) continue;
+        if (row.rowIndex === assignment.ownRow) continue;
         const updating = updatesByRow.get(row.rowIndex);
-        const finalValue =
-          updating && Object.prototype.hasOwnProperty.call(updating, field) ? updating[field] : row.record[field];
-        const canon = canonicalUniqueValue(schema, field, finalValue);
-        if (canon !== null && canon === assignment.canon) {
+        const finalValue = updating && Object.hasOwn(updating, field) ? updating[field] : row.record[field];
+        if (canonicalUniqueValue(schema, field, finalValue) === assignment.canon) {
           throw new DuplicateKeyError(
             `Duplicate value for unique field '${field}': ${JSON.stringify(assignment.value)}` +
-              (args.operation === "upsert" ? " already exists." : "."),
+              (operation === "upsert" ? " already exists." : "."),
           );
         }
       }

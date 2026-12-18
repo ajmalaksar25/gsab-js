@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { AuthError, ConnectionError, PermissionDeniedError, ValidationError } from "../src/errors.ts";
 import { buildGvizUrl, parseGvizResponse, runGvizQuery } from "../src/gviz.ts";
-import { captureFetch, gvizPayload, jsonResponse, withFetch } from "./helpers.ts";
+import { authorizations, gvizPayload, jsonResponse, onceThen, refreshingAuth, withFetch } from "./helpers.ts";
 
 const payload = (rows: unknown[][], labels = ["id", "name"]) => gvizPayload(labels, rows);
 const textResponse = (text: string, status = 200) => new Response(text, { status });
@@ -55,9 +55,8 @@ test("buildGvizUrl URL-encodes sql and sheet names", () => {
 });
 
 test("runGvizQuery retries transient 500s and then parses the success", async () => {
-  let n = 0;
   await withFetch(
-    () => (++n === 1 ? textResponse("server error", 500) : textResponse(payload([[1, "Ada"]]))),
+    onceThen(() => textResponse("server error", 500), () => textResponse(payload([[1, "Ada"]]))),
     async (calls) => {
       assert.deepEqual(await runGvizQuery("ID", "SELECT *", { retries: 2, baseDelay: 0 }), [{ id: 1, name: "Ada" }]);
       assert.equal(calls.length, 2);
@@ -66,12 +65,11 @@ test("runGvizQuery retries transient 500s and then parses the success", async ()
 });
 
 test("runGvizQuery retries Google's rate-limit 403 reasons but not permission-denied 403s", async () => {
-  let n = 0;
   await withFetch(
-    () =>
-      ++n === 1
-        ? jsonResponse({ error: { errors: [{ reason: "userRateLimitExceeded" }], message: "slow down" } }, 403)
-        : textResponse(payload([[1, "Ada"]])),
+    onceThen(
+      () => jsonResponse({ error: { errors: [{ reason: "userRateLimitExceeded" }], message: "slow down" } }, 403),
+      () => textResponse(payload([[1, "Ada"]])),
+    ),
     async (calls) => {
       assert.equal((await runGvizQuery("ID", "SELECT *", { retries: 1, baseDelay: 0 })).length, 1);
       assert.equal(calls.length, 2);
@@ -112,31 +110,14 @@ test("runGvizQuery passes the caller's AbortSignal to fetch", async () => {
 });
 
 test("runGvizQuery invalidates and refreshes a token once after a 401", async () => {
-  let refreshed = false;
-  let invalidateCalls = 0;
-  const auth = {
-    invalidate() {
-      invalidateCalls += 1;
-      refreshed = true;
+  const auth = refreshingAuth();
+  await withFetch(
+    onceThen(() => textResponse("expired", 401), () => textResponse(payload([[1, "Ada"]]))),
+    async (calls) => {
+      const rows = await runGvizQuery("ID", "SELECT *", { token: "STALE", auth, retries: 0 });
+      assert.deepEqual(rows, [{ id: 1, name: "Ada" }]);
+      assert.equal(auth.invalidations, 1);
+      assert.deepEqual(authorizations(calls), ["Bearer STALE", "Bearer FRESH"]);
     },
-    async getToken() {
-      return refreshed ? "FRESH" : "STALE";
-    },
-  };
-  let n = 0;
-  const mock = captureFetch((_, init) => {
-    mock.calls.at(-1)!.init = init;
-    return ++n === 1 ? textResponse("expired", 401) : textResponse(payload([[1, "Ada"]]));
-  });
-  try {
-    const rows = await runGvizQuery("ID", "SELECT *", { token: "STALE", auth, retries: 0 });
-    assert.deepEqual(rows, [{ id: 1, name: "Ada" }]);
-    assert.equal(invalidateCalls, 1);
-    assert.deepEqual(
-      mock.calls.map((c) => (c.init.headers as Record<string, string> | undefined)?.Authorization),
-      ["Bearer STALE", "Bearer FRESH"],
-    );
-  } finally {
-    mock.restore();
-  }
+  );
 });

@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { DuplicateKeyError, ValidationError } from "../src/errors.ts";
-import { PEOPLE_GRID, PEOPLE_GVIZ_ROWS, PEOPLE_HEADERS, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { PEOPLE_HEADERS, PEOPLE_MOCK, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
 
-const mock = { grid: PEOPLE_GRID, headers: PEOPLE_HEADERS, gvizRows: PEOPLE_GVIZ_ROWS };
 const db = () => sheetFor(peopleSchema());
 
 test("bulkUpsert reads once, appends inserts, batch-updates cells, and applies last write per key", async () => {
-  await withSheets(mock, async (calls) => {
+  await withSheets(PEOPLE_MOCK, async (calls) => {
     const result = await db().bulkUpsert([
       { id: 1, name: "first duplicate name" },
       { id: 1, name: "Ada Lovelace", age: 37 },
@@ -24,7 +23,7 @@ test("bulkUpsert reads once, appends inserts, batch-updates cells, and applies l
 });
 
 test("bulkUpsert rejects existing and intra-batch unique conflicts before writing", async () => {
-  await withSheets(mock, async (calls) => {
+  await withSheets(PEOPLE_MOCK, async (calls) => {
     await assert.rejects(() => db().bulkUpsert([{ id: 9, name: "New", email: "ada@x" }]), DuplicateKeyError);
     await assert.rejects(
       () => db().bulkUpsert([
@@ -46,7 +45,7 @@ test("bulkUpsert unique checks use row-level final states without false positive
     ["2", "Linus", "30", "false", "1994-01-01", "2024-01-02T10:00:00", "same@x"],
     ["3", "Grace", "40", "true", "1984-01-01", "2024-01-03T10:00:00", "grace@x"],
   ];
-  const duplicated = { ...mock, grid: duplicateEmailGrid };
+  const duplicated = { ...PEOPLE_MOCK, grid: duplicateEmailGrid };
   await withSheets(duplicated, async () => {
     assert.deepEqual(await db().bulkUpsert([{ id: 3, age: 41 }]), { inserted: 0, updated: 1 });
   });
@@ -60,7 +59,7 @@ test("bulkUpsert unique checks use row-level final states without false positive
       DuplicateKeyError,
     );
   });
-  await withSheets(mock, async (calls) => {
+  await withSheets(PEOPLE_MOCK, async (calls) => {
     const result = await db().bulkUpsert([
       { id: 1, email: "changed@x" },
       { id: 9, name: "New", email: "ada@x" },
@@ -71,7 +70,7 @@ test("bulkUpsert unique checks use row-level final states without false positive
 });
 
 test("bulkUpsert validates even overwritten duplicate-key records", async () => {
-  await withSheets(mock, async () => {
+  await withSheets(PEOPLE_MOCK, async () => {
     await assert.rejects(
       () => db().bulkUpsert([
         { id: 1, age: 3.5 },

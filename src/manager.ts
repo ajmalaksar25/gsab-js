@@ -30,7 +30,7 @@ import {
   rowKey,
   sortRows,
 } from "./rows";
-import type { Row, WrittenCell } from "./rows";
+import type { GridRow, Row, WrittenCell } from "./rows";
 
 export type { Row } from "./rows";
 
@@ -106,6 +106,10 @@ export interface SheetManagerOptions {
   validate?: StandardSchemaV1<any, any>;
 }
 
+const FIRST_DATA_ROW = 2;
+
+type CellWrite = { range: string; values: WrittenCell[][] };
+
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
  *  (create / insert / update / delete / upsert / share via the Sheets + Drive REST API). */
 export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
@@ -143,47 +147,90 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return this.connection.spreadsheetId;
   }
 
-  private _requireSheet(): string {
+  private _requireSheet(): void {
     const id = this._id;
     if (!this._createdIds.has(id)) this.policy.ensureSheetAllowed(id);
-    return id;
+  }
+
+  private _ensureWritable(op: string): void {
+    this._requireSheet();
+    this.policy.ensureWritable(op);
   }
 
   private get _tab(): string {
     return this.schema?.name ?? "Sheet1";
   }
 
-  private _qtab(): string {
-    return `'${this._tab.replace(/'/g, "''")}'`;
+  private get _gidKey(): string {
+    return `${this._id}::${this._tab}`;
   }
 
-  private _valuesUrl(cells: string, query = ""): string {
-    return `/${this._id}/values/${encodeURIComponent(`${this._qtab()}!${cells}`)}${query}`;
+  private get _lastSchemaColumn(): string {
+    return colLetter(Math.max(0, (this.schema?.fieldNames.length ?? 0) - 1));
   }
 
-  private _token(): Promise<string | null> {
-    return this.connection.getToken();
+  private _range(cells?: string): string {
+    const tab = `'${this._tab.replace(/'/g, "''")}'`;
+    return cells ? `${tab}!${cells}` : tab;
+  }
+
+  private _valuesUrl(range: string, suffix = ""): string {
+    return `/${this._id}/values/${encodeURIComponent(range)}${suffix}`;
   }
 
   private _api(opts: ApiOptions = {}): ApiOptions {
     return { ...opts, auth: this.connection.auth };
   }
 
-  private _assertKnownFields(record: Row, what: string): void {
-    if (!this.schema) return;
-    const unknown = Object.keys(record).filter(
-      (f) => !Object.prototype.hasOwnProperty.call(this.schema!.fields, f),
-    );
+  private _batchUpdate(token: string | null, requests: object[]): Promise<any> {
+    return sheetsApi(token, `/${this._id}:batchUpdate`, this._api({ method: "POST", body: { requests } }));
+  }
+
+  private async _gviz(sql: string, opts: { signal?: AbortSignal; dropUnlabeled?: boolean }): Promise<Row[]> {
+    return runGvizQuery(this._id, sql, {
+      ...opts,
+      sheet: this.schema?.name,
+      token: await this.connection.getToken(),
+      auth: this.connection.auth,
+    });
+  }
+
+  private _assertKnownFields(record: object, what: string): void {
+    const { schema } = this;
+    if (!schema) return;
+    const unknown = Object.keys(record).filter((f) => !Object.hasOwn(schema.fields, f));
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
-          `Known fields: ${this.schema.fieldNames.join(", ")}.`,
+          `Known fields: ${schema.fieldNames.join(", ")}.`,
       );
     }
   }
 
   private _assertRecord(record: unknown, what: string): asserts record is Row {
     if (!isRecord(record)) throw new ValidationError(`${what} must be an object row.`);
+  }
+
+  private _assertHasFilters(filters: Filters<TRow> | undefined, op: "update" | "delete"): void {
+    if (!filters || Object.keys(filters).length === 0) {
+      throw new ValidationError(`${op}() needs at least one filter — an empty filter would ${op} every row.`);
+    }
+  }
+
+  private _assertSchemaField(fieldName: string): asserts this is { schema: Schema<TRow, TInsert> } {
+    if (!this.schema) throw new ValidationError("column() needs a schema — schemaless sheets have no field order.");
+    if (!this.schema.fieldNames.includes(fieldName)) {
+      throw new ValidationError(`Unknown field: ${fieldName}. Fields: ${this.schema.fieldNames.join(", ")}.`);
+    }
+  }
+
+  private _resolveKey(label: string, opts: { key?: string }): string {
+    const key = opts.key ?? this.schema?.primaryKey;
+    if (!key) throw new ValidationError(`${label} needs a key — set a primaryKey on the schema or pass { key }.`);
+    if (this.schema && !this.schema.fields[key]) {
+      throw new ValidationError(`${label} unknown key field '${key}'. Fields: ${this.schema.fieldNames.join(", ")}.`);
+    }
+    return key;
   }
 
   private async _validateStandard(value: unknown, context: string): Promise<Row> {
@@ -215,7 +262,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return changes;
   }
 
-  async _parseReadRows(rows: TRow[], context = "read row"): Promise<TRow[]> {
+  private async _parseReadRows(rows: TRow[], context = "read row"): Promise<TRow[]> {
     if (!this.validator) return rows;
     const out: TRow[] = [];
     for (let i = 0; i < rows.length; i++) {
@@ -228,25 +275,17 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     assertNonNegativeInteger(opts.limit, "read limit");
     assertNonNegativeInteger(opts.offset, "read offset");
     const sortTerms = opts.sort !== undefined ? normalizeSort(opts.sort, this.schema) : [];
-    const projection = opts.fields !== undefined ? normalizeProjection(opts.fields as string | readonly string[], this.schema) : undefined;
+    const projection = opts.fields !== undefined ? normalizeProjection(opts.fields, this.schema) : undefined;
     this._requireSheet();
     if (opts.limit === 0) return [];
 
-    const token = await this._token();
-    const rows = await runGvizQuery(this._id, "SELECT *", {
-      sheet: this.schema?.name,
-      token,
-      auth: this.connection.auth,
-      dropUnlabeled: true,
-      signal: opts.signal,
-    });
-    let typed = (await this._parseReadRows(coerceRows(rows, this.schema) as TRow[])) as Row[];
-    if (filters) typed = typed.filter((r) => matchesFilters(r, filters as Record<string, unknown>, this.schema));
-    if (sortTerms.length) typed = sortRows(typed, sortTerms);
-    if (opts.offset) typed = typed.slice(opts.offset);
-    if (opts.limit !== undefined) typed = typed.slice(0, opts.limit);
-    if (projection !== undefined) typed = projectRows(typed, projection);
-    return typed;
+    const raw = await this._gviz("SELECT *", { dropUnlabeled: true, signal: opts.signal });
+    let rows: Row[] = await this._parseReadRows(coerceRows(raw, this.schema) as TRow[]);
+    if (filters) rows = rows.filter((r) => matchesFilters(r, filters, this.schema));
+    if (sortTerms.length) rows = sortRows(rows, sortTerms);
+    if (opts.offset) rows = rows.slice(opts.offset);
+    if (opts.limit !== undefined) rows = rows.slice(0, opts.limit);
+    return projection ? projectRows(rows, projection) : rows;
   }
 
   /** Read rows, optionally filtered client-side (`{field: value}` or `{field: {$op: value}}`).
@@ -264,15 +303,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Read one row by key value (default key: the schema primary key), or null when absent. */
   async get(keyValue: unknown, opts: { key?: string } = {}): Promise<TRow | null> {
-    const key = opts.key ?? this.schema?.primaryKey ?? undefined;
-    if (!key) {
-      throw new ValidationError("get() needs a key — set a primaryKey on the schema or pass { key }.");
-    }
-    if (this.schema && !this.schema.fields[key]) {
-      throw new ValidationError(`get() unknown key field '${key}'. Fields: ${this.schema.fieldNames.join(", ")}.`);
-    }
-    const rows = await this.read({ [key]: keyValue } as Filters<TRow>, { limit: 1 });
-    return rows[0] ?? null;
+    const key = this._resolveKey("get()", opts);
+    return this.findOne({ [key]: keyValue } as Filters<TRow>);
   }
 
   /** Return the first row matching filters, or null. */
@@ -290,25 +322,20 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Return the spreadsheet column letter (A, B, …, AA) for a schema field. */
   column(fieldName: string): string {
-    if (!this.schema) throw new ValidationError("column() needs a schema — schemaless sheets have no field order.");
-    const index = this.schema.fieldNames.indexOf(fieldName);
-    if (index === -1) {
-      throw new ValidationError(`Unknown field: ${fieldName}. Fields: ${this.schema.fieldNames.join(", ")}.`);
-    }
-    return colLetter(index);
+    this._assertSchemaField(fieldName);
+    return colLetter(this.schema.fieldNames.indexOf(fieldName));
   }
 
   /** Start an injection-safe server-side query for the given schema fields (or SELECT * with none). */
   select(...fields: (keyof TRow & string)[]): QueryBuilder<TRow> {
-    for (const field of fields) this.column(field);
-    return new QueryBuilder<TRow>(this, fields as string[]);
+    for (const field of fields) this._assertSchemaField(field);
+    return new QueryBuilder<TRow>(this, fields);
   }
 
   /** Run a server-side gviz query (columns by letter, e.g. "SELECT A, D WHERE D = 'pro'"). */
   async query(sql: string, opts: ReadOptions = {}): Promise<Row[]> {
     this._requireSheet();
-    const token = await this._token();
-    const rows = await runGvizQuery(this._id, sql, { sheet: this.schema?.name, token, auth: this.connection.auth, signal: opts.signal });
+    const rows = await this._gviz(sql, { signal: opts.signal });
     this.policy.emit({ op: "query", sheet_id: this._id, count: rows.length });
     return rows;
   }
@@ -352,126 +379,93 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private async _headers(token: string | null): Promise<string[]> {
-    const res = await sheetsApi(token, this._valuesUrl("1:1"), this._api());
-    const row: unknown[] = (res.values && res.values[0]) || [];
+    const res = await sheetsApi(token, this._valuesUrl(this._range("1:1")), this._api());
+    const row: unknown[] = res.values?.[0] ?? [];
     if (row.length) return row.map(String);
     if (this.schema) return this.schema.fieldNames;
     throw new ValidationError(`Sheet '${this._tab}' has no header row and no schema was provided.`);
   }
 
-  private async _grid(
-    token: string | null,
-  ): Promise<{ headers: string[]; rows: { rowIndex: number; record: TRow }[] }> {
+  private async _grid(token: string | null): Promise<{ headers: string[]; rows: GridRow<TRow>[] }> {
     const res = await sheetsApi(
       token,
-      `/${this._id}/values/${encodeURIComponent(this._qtab())}` +
-        "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING",
+      this._valuesUrl(this._range(), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
       this._api(),
     );
     const values: unknown[][] = res.values || [];
-    const headers = values.length
-      ? values[0].map(String)
-      : this.schema
-        ? this.schema.fieldNames
-        : [];
-    const rows = values
-      .slice(1)
-      .map((cells, i) => ({
-        rowIndex: i + 2,
-        record: rowToRecord(cells, headers, this.schema) as TRow,
-        blank: blankRow(cells),
-      }))
-      .filter((x) => !x.blank)
-      .map(({ rowIndex, record }) => ({ rowIndex, record }));
+    const headers = values[0]?.map(String) ?? this.schema?.fieldNames ?? [];
+    const rows: GridRow<TRow>[] = [];
+    values.slice(1).forEach((cells, i) => {
+      if (blankRow(cells)) return;
+      rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, headers, this.schema) as TRow });
+    });
     return { headers, rows };
   }
 
-  private async _findSheetGid(token: string | null): Promise<number | undefined> {
-    const cacheKey = `${this._id}::${this._tab}`;
-    const cached = this._gidCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+  private async _lookupTab(token: string | null): Promise<{ gid?: number; titles: string[] }> {
     const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`, this._api());
-    const sheets: { properties?: { sheetId?: number; title?: string } }[] = meta.sheets || [];
-    const match = sheets.find((s) => s.properties?.title === this._tab);
-    const gid = match?.properties?.sheetId;
-    if (gid !== undefined) this._gidCache.set(cacheKey, gid);
-    return gid;
+    const tabs: { sheetId?: number; title?: string }[] = (meta.sheets || []).map(
+      (s: { properties?: object }) => s.properties ?? {},
+    );
+    const gid = tabs.find((t) => t.title === this._tab)?.sheetId;
+    if (gid === undefined) this._gidCache.delete(this._gidKey);
+    else this._gidCache.set(this._gidKey, gid);
+    return { gid, titles: tabs.flatMap((t) => (t.title ? [t.title] : [])) };
   }
 
-  private async _sheetGid(token: string | null, refresh = false): Promise<number> {
-    const cacheKey = `${this._id}::${this._tab}`;
-    if (!refresh) {
-      const cached = this._gidCache.get(cacheKey);
-      if (cached !== undefined) return cached;
-    }
-    const meta = await sheetsApi(token, `/${this._id}?fields=sheets.properties(sheetId,title)`, this._api());
-    const sheets: { properties?: { sheetId?: number; title?: string } }[] = meta.sheets || [];
-    const match = sheets.find((s) => s.properties?.title === this._tab);
-    if (match?.properties?.sheetId !== undefined) {
-      const gid = match.properties.sheetId;
-      this._gidCache.set(cacheKey, gid);
-      return gid;
-    }
-    this._gidCache.delete(cacheKey);
-    const titles = sheets.map((s) => s.properties?.title).filter(Boolean).join(", ") || "(none)";
+  private async _liveSheetGid(token: string | null): Promise<number> {
+    const { gid, titles } = await this._lookupTab(token);
+    if (gid !== undefined) return gid;
     throw new NotFoundError(
-      `Tab '${this._tab}' not found in the spreadsheet (available tabs: ${titles}). ` +
+      `Tab '${this._tab}' not found in the spreadsheet (available tabs: ${titles.join(", ") || "(none)"}). ` +
         "Check the schema name — the operation needs the exact tab.",
     );
   }
 
-  private async _append(
-    token: string | null,
-    rows: WrittenCell[][],
-  ): Promise<void> {
-    for (const chunk of chunks(rows, WRITE_CHUNK_SIZE)) {
+  private async _append(token: string | null, rows: WrittenCell[][]): Promise<void> {
+    for (const values of chunks(rows, WRITE_CHUNK_SIZE)) {
       await sheetsApi(
         token,
-        this._valuesUrl("A1", ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"),
-        this._api({ method: "POST", body: { values: chunk } }),
+        this._valuesUrl(this._range("A1"), ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"),
+        this._api({ method: "POST", body: { values } }),
       );
     }
   }
 
-  private async _batchWrite(
-    token: string | null,
-    data: { range: string; values: WrittenCell[][] }[],
-  ): Promise<void> {
+  private async _batchWrite(token: string | null, data: CellWrite[]): Promise<void> {
     for (const chunk of chunks(data, WRITE_CHUNK_SIZE)) {
-      await sheetsApi(token, `/${this._id}/values:batchUpdate`, this._api({
-        method: "POST",
-        body: { valueInputOption: "RAW", data: chunk },
-      }));
+      await sheetsApi(
+        token,
+        `/${this._id}/values:batchUpdate`,
+        this._api({ method: "POST", body: { valueInputOption: "RAW", data: chunk } }),
+      );
     }
   }
 
-  private _cellWrites(
-    headers: string[],
-    rowIndex: number,
-    fields: Partial<TInsert>,
-  ): { range: string; values: WrittenCell[][] }[] {
-    return headers
-      .map((f, idx) => ({ f, idx }))
-      .filter((c) => Object.prototype.hasOwnProperty.call(fields, c.f))
-      .map((c) => ({
-        range: `${this._qtab()}!${colLetter(c.idx)}${rowIndex}`,
-        values: [[toCell(fields[c.f], this.schema?.fields[c.f]?.type ?? FieldType.STRING)]],
-      }));
+  private _cellWrites(headers: string[], rowIndex: number, fields: Row): CellWrite[] {
+    return headers.flatMap((field, column) =>
+      Object.hasOwn(fields, field)
+        ? [{
+            range: this._range(`${colLetter(column)}${rowIndex}`),
+            values: [[toCell(fields[field], this.schema?.fields[field]?.type ?? FieldType.STRING)]],
+          }]
+        : [],
+    );
   }
 
   private async _writeSchemaHeaders(token: string | null): Promise<void> {
     if (!this.schema) return;
-    const lastColumn = colLetter(Math.max(0, this.schema.fieldNames.length - 1));
-    await sheetsApi(token, this._valuesUrl(`A1:${lastColumn}1`, "?valueInputOption=RAW"), this._api({
-      method: "PUT",
-      body: { values: [this.schema.fieldNames] },
-    }));
+    await sheetsApi(
+      token,
+      this._valuesUrl(this._range(`A1:${this._lastSchemaColumn}1`), "?valueInputOption=RAW"),
+      this._api({ method: "PUT", body: { values: [this.schema.fieldNames] } }),
+    );
   }
 
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
     this.policy.ensureWritable("create_sheet");
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const res = await sheetsApi(token, "", this._api({
       method: "POST",
       body: { properties: { title }, sheets: [{ properties: { title: this._tab } }] },
@@ -480,7 +474,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._createdIds.add(res.spreadsheetId);
     this._gidCache.clear();
     const createdTabId = res.sheets?.[0]?.properties?.sheetId;
-    if (createdTabId !== undefined) this._gidCache.set(`${res.spreadsheetId}::${this._tab}`, createdTabId);
+    if (createdTabId !== undefined) this._gidCache.set(this._gidKey, createdTabId);
     await this._writeSchemaHeaders(token);
     this.policy.emit({ op: "create_sheet", sheet_id: res.spreadsheetId, title });
     return res.spreadsheetId;
@@ -493,10 +487,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Append many rows in one call; returns the count. Enforces `unique`/`primaryKey`. */
   async bulkInsert(records: TInsert[]): Promise<number> {
-    this._requireSheet();
-    this.policy.ensureWritable("insert");
+    this._ensureWritable("insert");
     if (!records.length) return 0;
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const prepared: TInsert[] = [];
     for (let i = 0; i < records.length; i++) {
       const input = records[i];
@@ -507,18 +500,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     if (this.schema?.uniqueFields.length) {
       const grid = await this._grid(token);
       headers = grid.headers;
-      assertUniqueInsertValues(
-        grid.rows.map((x) => x.record),
-        prepared,
-        this.schema,
-      );
+      assertUniqueInsertValues(grid.rows.map((x) => x.record), prepared, this.schema);
     } else {
       headers = await this._headers(token);
     }
-    await this._append(
-      token,
-      prepared.map((r) => recordToRow(r, headers, this.schema)),
-    );
+    await this._append(token, prepared.map((r) => recordToRow(r, headers, this.schema)));
     this.policy.emit({ op: "insert", sheet_id: this._id, count: prepared.length });
     return prepared.length;
   }
@@ -526,31 +512,26 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   /** Update every row matching `filters` with `updates` (omitted fields keep their value).
    *  Returns the number of rows changed. */
   async update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
-    if (!filters || Object.keys(filters).length === 0) {
-      throw new ValidationError(
-        "update() needs at least one filter — an empty filter would update every row.",
-      );
-    }
-    this._requireSheet();
-    this.policy.ensureWritable("update");
+    this._assertHasFilters(filters, "update");
+    this._ensureWritable("update");
     this._assertRecord(updates, "update() updates");
-    this._assertKnownFields(filters ?? {}, "update() filter");
-    this._assertKnownFields(updates ?? {}, "update()");
+    this._assertKnownFields(filters, "update() filter");
+    this._assertKnownFields(updates, "update()");
     if (this.schema) validateRecord(this.schema, updates, true);
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const grid = await this._grid(token);
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
+    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
 
-    const writes: { range: string; values: WrittenCell[][] }[] = [];
-    const plannedByRow = new Map<number, Row>();
+    const writes: CellWrite[] = [];
+    const updatesByRow = new Map<number, Row>();
     for (let i = 0; i < matches.length; i++) {
-      const match = matches[i];
-      const writeUpdates = await this._validatedPatch(match.record, { ...updates } as Row, `update row ${i + 1}`);
-      plannedByRow.set(match.rowIndex, writeUpdates);
-      writes.push(...this._cellWrites(grid.headers, match.rowIndex, writeUpdates as Partial<TInsert>));
+      const { rowIndex, record } = matches[i];
+      const changes = await this._validatedPatch(record, updates, `update row ${i + 1}`);
+      updatesByRow.set(rowIndex, changes);
+      writes.push(...this._cellWrites(grid.headers, rowIndex, changes));
     }
-    assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow: plannedByRow, operation: "update" });
+    assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, operation: "update" });
     if (writes.length) await this._batchWrite(token, writes);
     this.policy.emit({ op: "update", sheet_id: this._id, count: matches.length });
     return matches.length;
@@ -558,36 +539,26 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Delete every row matching `filters`. Returns the number of rows deleted. */
   async delete(filters: Filters<TRow>, opts: DeleteOptions = {}): Promise<number> {
-    if (!filters || Object.keys(filters).length === 0) {
-      throw new ValidationError(
-        "delete() needs at least one filter — an empty filter would delete every row.",
-      );
-    }
-    this._requireSheet();
-    this.policy.ensureWritable("delete");
+    this._assertHasFilters(filters, "delete");
+    this._ensureWritable("delete");
     this.policy.ensureDestructiveOk("delete", opts.confirm);
     this._assertKnownFields(filters, "delete() filter");
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const grid = await this._grid(token);
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters as Record<string, unknown>, this.schema));
+    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
-    const gid = await this._sheetGid(token, true);
+    const gid = await this._liveSheetGid(token);
     // Sheets applies batchUpdate requests in order, so delete bottom-up to keep lower indices valid.
-    const sorted = matches.map((m) => m.rowIndex).sort((a, b) => a - b);
     const ranges: { startIndex: number; endIndex: number }[] = [];
-    for (const rowIndex of sorted) {
-      const startIndex = rowIndex - 1;
-      const endIndex = rowIndex;
+    for (const { rowIndex } of matches) {
       const last = ranges.at(-1);
-      if (last && last.endIndex === startIndex) last.endIndex = endIndex;
-      else ranges.push({ startIndex, endIndex });
+      if (last?.endIndex === rowIndex - 1) last.endIndex = rowIndex;
+      else ranges.push({ startIndex: rowIndex - 1, endIndex: rowIndex });
     }
-    const requests = ranges.reverse().map((range) => ({
-      deleteDimension: {
-        range: { sheetId: gid, dimension: "ROWS", ...range },
-      },
-    }));
-    await sheetsApi(token, `/${this._id}:batchUpdate`, this._api({ method: "POST", body: { requests } }));
+    await this._batchUpdate(
+      token,
+      ranges.reverse().map((range) => ({ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", ...range } } })),
+    );
     this.policy.emit({ op: "delete", sheet_id: this._id, count: matches.length });
     return matches.length;
   }
@@ -611,19 +582,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     records: TInsert[],
     opts: { key?: string },
     opLabel: string,
-    firstOnly: boolean,
+    firstMatchOnly: boolean,
   ): Promise<{ inserted: number; updated: number }> {
-    this._requireSheet();
-    this.policy.ensureWritable("upsert");
-    const key = opts.key ?? this.schema?.primaryKey ?? undefined;
-    if (!key) {
-      throw new ValidationError(
-        `${opLabel} needs a key — set a primaryKey on the schema or pass { key }.`,
-      );
-    }
-    if (this.schema && !this.schema.fields[key]) {
-      throw new ValidationError(`${opLabel} unknown key field '${key}'. Fields: ${this.schema.fieldNames.join(", ")}.`);
-    }
+    this._ensureWritable("upsert");
+    const key = this._resolveKey(opLabel, opts);
     if (!records.length) return { inserted: 0, updated: 0 };
 
     const keyType = this.schema?.fields[key]?.type;
@@ -637,132 +599,90 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);
       }
       if (this.schema) validateRecord(this.schema, record, true);
-      const typedKey = coerceValue(keyValue, keyType);
-      deduped.set(canonicalIdentity(typedKey), record);
+      deduped.set(canonicalIdentity(coerceValue(keyValue, keyType)), record);
     }
 
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const grid = await this._grid(token);
-    const byKey = new Map<string, { rowIndex: number; record: TRow }[]>();
+    const rowsByKey = new Map<string, GridRow<TRow>[]>();
     for (const row of grid.rows) {
       const id = canonicalIdentity(row.record[key]);
-      const list = byKey.get(id) ?? [];
+      const list = rowsByKey.get(id) ?? [];
       list.push(row);
-      byKey.set(id, list);
+      rowsByKey.set(id, list);
     }
 
     const updatesByRow = new Map<number, Row>();
-    const inserts: Row[] = [];
+    const updateData: CellWrite[] = [];
     const toAppend: TInsert[] = [];
-    const updateData: { range: string; values: WrittenCell[][] }[] = [];
-    let updatedRows = 0;
-
-    for (const [matchId, record] of deduped) {
-      const allMatches = byKey.get(matchId) ?? [];
-      const matches = firstOnly && allMatches.length ? [allMatches[0]] : allMatches;
-      if (matches.length) {
-        for (const match of matches) {
-          const changes = await this._validatedPatch(
-            match.record,
-            { ...record } as Row,
-            `bulkUpsert update row ${match.rowIndex}`,
-          );
-          updatesByRow.set(match.rowIndex, changes);
-          updateData.push(...this._cellWrites(grid.headers, match.rowIndex, changes as Partial<TInsert>));
-          updatedRows += 1;
-        }
-      } else {
-        const parsed = await this._prepareInsert(record, "bulkUpsert insert record");
-        toAppend.push(parsed);
-        inserts.push({ ...parsed });
+    for (const [id, record] of deduped) {
+      const allMatches = rowsByKey.get(id) ?? [];
+      const matches = firstMatchOnly ? allMatches.slice(0, 1) : allMatches;
+      for (const { rowIndex, record: existing } of matches) {
+        const changes = await this._validatedPatch(existing, record, `bulkUpsert update row ${rowIndex}`);
+        updatesByRow.set(rowIndex, changes);
+        updateData.push(...this._cellWrites(grid.headers, rowIndex, changes));
       }
+      if (!matches.length) toAppend.push(await this._prepareInsert(record, "bulkUpsert insert record"));
     }
 
-    assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, inserts, operation: "upsert" });
+    assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, inserts: toAppend, operation: "upsert" });
     // Apply addressed cell updates BEFORE row-inserting appends so a sheet with blank spacer
     // rows never shifts pending update coordinates.
     if (updateData.length) await this._batchWrite(token, updateData);
-    if (toAppend.length) {
-      await this._append(
-        token,
-        toAppend.map((r) => recordToRow(r, grid.headers, this.schema)),
-      );
-    }
-    const result = { inserted: toAppend.length, updated: updatedRows };
+    if (toAppend.length) await this._append(token, toAppend.map((r) => recordToRow(r, grid.headers, this.schema)));
+    const result = { inserted: toAppend.length, updated: updatesByRow.size };
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;
   }
 
-  private async _addTab(token: string | null, op: string): Promise<number> {
+  private async _addTab(token: string | null): Promise<number> {
     const columnCount = Math.max(26, (this.schema?.fieldNames.length ?? 0) + 2);
-    const res = await sheetsApi(token, `/${this._id}:batchUpdate`, this._api({
-      method: "POST",
-      body: {
-        requests: [
-          { addSheet: { properties: { title: this._tab, gridProperties: { columnCount } } } },
-        ],
-      },
-    }));
+    const res = await this._batchUpdate(token, [
+      { addSheet: { properties: { title: this._tab, gridProperties: { columnCount } } } },
+    ]);
     let gid: number | undefined = res.replies?.[0]?.addSheet?.properties?.sheetId;
-    if (gid !== undefined) {
-      this._gidCache.set(`${this._id}::${this._tab}`, gid);
-    }
+    if (gid !== undefined) this._gidCache.set(this._gidKey, gid);
     await this._writeSchemaHeaders(token);
-    gid ??= await this._sheetGid(token);
-    this.policy.emit({ op, sheet_id: this._id, tab: this._tab, tab_id: gid });
+    gid ??= await this._liveSheetGid(token);
+    this.policy.emit({ op: "create_tab", sheet_id: this._id, tab: this._tab, tab_id: gid });
     return gid;
   }
 
   /** Add this manager's schema tab to the already-bound spreadsheet and write its headers.
    *  Returns the numeric tab sheetId. */
   async addTab(): Promise<number> {
-    this._requireSheet();
-    this.policy.ensureWritable("create_tab");
-    const token = await this._token();
-    return this._addTab(token, "create_tab");
+    this._ensureWritable("create_tab");
+    return this._addTab(await this.connection.getToken());
   }
 
   /** Add this manager's tab only when it is absent; returns the numeric tab sheetId either way. */
   async ensureTab(): Promise<number> {
-    this._requireSheet();
-    this.policy.ensureWritable("create_tab");
-    const token = await this._token();
-    const existing = await this._findSheetGid(token);
-    if (existing !== undefined) return existing;
-    return this._addTab(token, "create_tab");
+    this._ensureWritable("create_tab");
+    const token = await this.connection.getToken();
+    const existing = this._gidCache.get(this._gidKey) ?? (await this._lookupTab(token)).gid;
+    return existing ?? this._addTab(token);
   }
 
   /** Rename the spreadsheet title (not the tab name). */
   async renameSheet(newTitle: string): Promise<void> {
-    this._requireSheet();
-    this.policy.ensureWritable("rename_sheet");
+    this._ensureWritable("rename_sheet");
     if (typeof newTitle !== "string" || !newTitle.trim()) {
       throw new ValidationError("renameSheet() needs a non-empty spreadsheet title.");
     }
-    const token = await this._token();
-    await sheetsApi(token, `/${this._id}:batchUpdate`, this._api({
-      method: "POST",
-      body: {
-        requests: [
-          {
-            updateSpreadsheetProperties: {
-              properties: { title: newTitle },
-              fields: "title",
-            },
-          },
-        ],
-      },
-    }));
+    const token = await this.connection.getToken();
+    await this._batchUpdate(token, [
+      { updateSpreadsheetProperties: { properties: { title: newTitle }, fields: "title" } },
+    ]);
     this.policy.emit({ op: "rename_sheet", sheet_id: this._id, title: newTitle });
   }
 
   /** Delete the entire spreadsheet through Drive. If Drive deletion is unavailable because of
    *  scope/permission/configuration, clear this tab's data rows instead (the Python fallback). */
   async deleteSheet(opts: DeleteOptions = {}): Promise<void> {
-    this._requireSheet();
-    this.policy.ensureWritable("delete_sheet");
+    this._ensureWritable("delete_sheet");
     this.policy.ensureDestructiveOk("delete_sheet", opts.confirm);
-    const token = await this._token();
+    const token = await this.connection.getToken();
     const id = this._id;
     try {
       await driveApi(token, `/files/${id}?supportsAllDrives=true`, this._api({ method: "DELETE" }));
@@ -777,8 +697,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         text.includes("access denied") ||
         text.includes("permission");
       if (!fallback) throw e;
-      const lastColumn = this.schema ? colLetter(Math.max(0, this.schema.fieldNames.length - 1)) : "ZZ";
-      await sheetsApi(token, this._valuesUrl(`A2:${lastColumn}`, ":clear"), this._api({ method: "POST", body: {} }));
+      const lastColumn = this.schema ? this._lastSchemaColumn : "ZZ";
+      await sheetsApi(token, this._valuesUrl(this._range(`A2:${lastColumn}`), ":clear"), this._api({ method: "POST", body: {} }));
       this.policy.emit({ op: "delete_sheet", sheet_id: id, fallback: "clear" });
     }
     this._createdIds.delete(id);
@@ -788,10 +708,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Make the sheet public (anyone with the link) and return its URL. */
   async share(role?: ShareRole): Promise<string> {
-    this._requireSheet();
-    this.policy.ensureWritable("share");
+    this._ensureWritable("share");
     const resolved = this.policy.resolveShareRole(role ?? null);
-    const token = await this._token();
+    const token = await this.connection.getToken();
     await driveApi(token, `/files/${this._id}/permissions?fields=id`, this._api({
       method: "POST",
       body: { type: "anyone", role: resolved },
@@ -803,14 +722,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   /** Revoke public ("anyone with the link") access. */
   async unshare(): Promise<void> {
-    this._requireSheet();
-    this.policy.ensureWritable("unshare");
-    const token = await this._token();
-    const list = await driveApi(
-      token,
-      `/files/${this._id}/permissions?fields=permissions(id,type)`,
-      this._api(),
-    );
+    this._ensureWritable("unshare");
+    const token = await this.connection.getToken();
+    const list = await driveApi(token, `/files/${this._id}/permissions?fields=permissions(id,type)`, this._api());
     const anyone = (list.permissions || []).find((p: { type?: string }) => p.type === "anyone");
     if (anyone) {
       await driveApi(token, `/files/${this._id}/permissions/${anyone.id}`, this._api({ method: "DELETE" }));
@@ -822,11 +736,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
    *  manager has resolved it (so multi-tab spreadsheets export this tab, not the first). */
   get csvUrl(): string {
     this._requireSheet();
-    const gid = this._gidCache.get(`${this._id}::${this._tab}`);
+    const gid = this._gidCache.get(this._gidKey);
     return `https://docs.google.com/spreadsheets/d/${this._id}/export?format=csv` +
       (gid !== undefined ? `&gid=${gid}` : "");
   }
 }
+
 
 /** Attach a Standard Schema validator to a manager. Writes are validated with
  *  `~standard.validate()` and read rows are parsed into the validator's output shape. */

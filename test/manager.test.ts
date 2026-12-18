@@ -3,26 +3,24 @@ import { test } from "node:test";
 
 import { connect } from "../src/index.ts";
 import { DuplicateKeyError, NotFoundError, ValidationError } from "../src/errors.ts";
-import { Schema } from "../src/schema.ts";
 import {
   RICH_GVIZ_ROWS,
-  RICH_GRID,
   RICH_HEADERS,
+  RICH_MOCK,
   SID,
   appendCalls,
-  captureFetch,
   cellBatches,
   gvizPayload,
   hasCellWrite,
   richSchema,
   sheetFor,
   userSchema,
+  withFetch,
   withSheets,
 } from "./helpers.ts";
 
 const db = () => sheetFor(userSchema());
 const richDb = () => sheetFor(richSchema());
-const richMock = { grid: RICH_GRID, headers: RICH_HEADERS, gvizRows: RICH_GVIZ_ROWS };
 
 test("createSheet posts a create, writes the header row, and binds the id", async () => {
   const conn = connect({ auth: { getToken: async () => "TOK" } });
@@ -113,15 +111,7 @@ test("string keys and filters coerce to the stored integer column", async () => 
 });
 
 test("A1 ranges quote tab names with spaces and escape apostrophes", async () => {
-  const quoted = new Schema({
-    name: "Team's Sheet",
-    fields: {
-      id: { type: "integer", primaryKey: true },
-      name: { type: "string", required: true },
-      plan: { type: "string", default: "free" },
-    },
-  });
-  const manager = sheetFor(quoted);
+  const manager = sheetFor(userSchema("Team's Sheet"));
   await withSheets({}, async (calls) => {
     assert.equal(await manager.update({ id: 1 }, { plan: "team" }), 1);
     assert.equal(cellBatches(calls)[0]!.body.data[0].range, "'Team''s Sheet'!C2");
@@ -156,7 +146,7 @@ test("csvUrl includes the resolved tab gid after metadata lookup", async () => {
 });
 
 test("_grid uses typed render options and blank spacers do not shift real row indices", async () => {
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     assert.equal(await richDb().update({ id: 2 }, { plan: "team" }), 1);
     const gridRead = calls.find((c) => c.url.includes("/values/") && c.method === "GET")!;
     assert.match(gridRead.url, /valueRenderOption=UNFORMATTED_VALUE/);
@@ -166,7 +156,7 @@ test("_grid uses typed render options and blank spacers do not shift real row in
 });
 
 test("update and delete validate filters and schema fields before touching the network", async () => {
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     const invalidWrites: Array<[() => Promise<unknown>, any]> = [
       [() => richDb().update({}, { plan: "x" }), ValidationError],
       [() => richDb().delete({}), ValidationError],
@@ -182,7 +172,7 @@ test("update and delete validate filters and schema fields before touching the n
 });
 
 test("unique fields reject other-row and multi-row conflicts but allow the row's own value", async () => {
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     await assert.rejects(() => richDb().update({ id: 1 }, { email: "linus@x" }), DuplicateKeyError);
     await assert.rejects(
       () => richDb().update({ age: { $gt: 20 } }, { email: "same@x" }),
@@ -194,7 +184,7 @@ test("unique fields reject other-row and multi-row conflicts but allow the row's
 });
 
 test("upsert enforces non-key unique fields on insert and update branches", async () => {
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     for (const write of [
       () => richDb().upsert({ id: 9, name: "New", email: "ada@x" }),
       () => richDb().upsert({ id: 1, email: "linus@x" }),
@@ -206,8 +196,8 @@ test("upsert enforces non-key unique fields on insert and update branches", asyn
   });
 });
 
-test("_sheetGid throws NotFoundError and refreshes the live gid before destructive deletes", async () => {
-  await withSheets({ ...richMock, tabs: [{ sheetId: 42, title: "OtherTab" }] }, async (calls) => {
+test("delete looks up the live tab gid every time and throws NotFoundError for a missing tab", async () => {
+  await withSheets({ ...RICH_MOCK, tabs: [{ sheetId: 42, title: "OtherTab" }] }, async (calls) => {
     await assert.rejects(
       () => richDb().delete({ id: 1 }),
       (e: unknown) => e instanceof NotFoundError && /OtherTab/.test((e as Error).message),
@@ -215,7 +205,7 @@ test("_sheetGid throws NotFoundError and refreshes the live gid before destructi
     assert.ok(!calls.some((c) => c.url.endsWith(`${SID}:batchUpdate`)));
   });
 
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     const manager = richDb();
     assert.equal(await manager.delete({ id: 1 }), 1);
     assert.equal(await manager.delete({ id: 1 }), 1);
@@ -247,7 +237,7 @@ test("read applies all ten filter operators with null-safe semantics", async () 
     [{ nullfield: { $gt: "a" } }, []],
     [{ meta: { $eq: { a: 1, b: 2 } } }, [1, 2]],
   ];
-  await withSheets(richMock, async () => {
+  await withSheets(RICH_MOCK, async () => {
     for (const [filters, expected] of cases) {
       assert.deepEqual((await richDb().read(filters)).map((r) => r.id), expected, JSON.stringify(filters));
     }
@@ -255,7 +245,7 @@ test("read applies all ten filter operators with null-safe semantics", async () 
 });
 
 test("object equality filters are key-order insensitive and invalid operators are rejected", async () => {
-  await withSheets(richMock, async () => {
+  await withSheets(RICH_MOCK, async () => {
     assert.deepEqual((await richDb().read({ meta: { b: 2, a: 1 } })).map((r) => r.id), [1, 2]);
     await assert.rejects(() => richDb().read({ note: { $regex: "[" } }), ValidationError);
     await assert.rejects(() => richDb().read({ note: { $bogus: "x" } }), /Unknown filter operator/);
@@ -263,7 +253,7 @@ test("object equality filters are key-order insensitive and invalid operators ar
 });
 
 test("query forwards SQL and the tab to gviz", async () => {
-  await withSheets(richMock, async (calls) => {
+  await withSheets(RICH_MOCK, async (calls) => {
     assert.equal((await richDb().query("SELECT A, D WHERE D = 'pro' ORDER BY A")).length, 3);
     const url = new URL(calls.find((c) => c.url.includes("/gviz/tq"))!.url);
     assert.equal(url.searchParams.get("tq"), "SELECT A, D WHERE D = 'pro' ORDER BY A");
@@ -274,33 +264,27 @@ test("query forwards SQL and the tab to gviz", async () => {
 test("watch never yields rows read after abort", async () => {
   const controller = new AbortController();
   let respond!: (resp: Response) => void;
-  const mock = captureFetch(() => new Promise<Response>((resolve) => (respond = resolve)));
-  try {
+  await withFetch(() => new Promise<Response>((resolve) => (respond = resolve)), async () => {
     const it = richDb().watch({ signal: controller.signal, interval: 1 });
     const first = it.next();
     await new Promise((r) => setImmediate(r));
     controller.abort();
     respond(new Response(gvizPayload(RICH_HEADERS, RICH_GVIZ_ROWS), { status: 200 }));
     assert.equal((await first).done, true);
-  } finally {
-    mock.restore();
-  }
+  });
 });
 
 test("watch ends cleanly when abort interrupts the underlying fetch", async () => {
   const controller = new AbortController();
-  const mock = captureFetch((_, init) =>
+  const hang = (_: string, init: RequestInit) =>
     new Promise<Response>((_, reject) => {
       init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
-    }),
-  );
-  try {
+    });
+  await withFetch(hang, async () => {
     const it = richDb().watch({ signal: controller.signal, interval: 1 });
     const first = it.next();
     await new Promise((r) => setImmediate(r));
     controller.abort();
     assert.equal((await first).done, true);
-  } finally {
-    mock.restore();
-  }
+  });
 });
