@@ -2,7 +2,11 @@ import { FieldType } from "./schema";
 import type { FieldTypeName, Schema } from "./schema";
 
 const TRUTHY = new Set(["true", "1", "yes"]);
-const FALSY = new Set(["false", "0", "no"]);
+export const BOOLEAN_WORDS: ReadonlySet<string> = new Set([...TRUTHY, "false", "0", "no"]);
+
+function isTruthyWord(value: unknown): boolean {
+  return TRUTHY.has(String(value).trim().toLowerCase());
+}
 
 export function toCell(value: unknown, type: FieldTypeName): string | number | boolean {
   if (value === null || value === undefined) return "";
@@ -14,7 +18,7 @@ export function toCell(value: unknown, type: FieldTypeName): string | number | b
     case FieldType.BOOLEAN:
       if (typeof value === "boolean") return value;
       if (typeof value === "number") return value !== 0;
-      return TRUTHY.has(String(value).trim().toLowerCase());
+      return isTruthyWord(value);
     case FieldType.JSON:
       return JSON.stringify(value);
     case FieldType.DATE: {
@@ -38,13 +42,8 @@ export function fromCell(value: unknown, type: FieldTypeName): unknown {
       return Math.trunc(Number(value));
     case FieldType.FLOAT:
       return Number(value);
-    case FieldType.BOOLEAN: {
-      if (typeof value === "boolean") return value;
-      const s = String(value).trim().toLowerCase();
-      if (TRUTHY.has(s)) return true;
-      if (FALSY.has(s)) return false;
-      return false;
-    }
+    case FieldType.BOOLEAN:
+      return typeof value === "boolean" ? value : isTruthyWord(value);
     case FieldType.JSON:
       if (typeof value !== "string") return value;
       try {
@@ -57,15 +56,16 @@ export function fromCell(value: unknown, type: FieldTypeName): unknown {
   }
 }
 
+function fieldType(schema: Schema | undefined, name: string): FieldTypeName {
+  return schema?.fields[name]?.type ?? FieldType.STRING;
+}
+
 export function recordToRow(
   record: Record<string, unknown>,
   headers: string[],
   schema?: Schema,
 ): (string | number | boolean)[] {
-  return headers.map((h) => {
-    const type = schema?.fields[h]?.type ?? FieldType.STRING;
-    return toCell(record[h], type);
-  });
+  return headers.map((h) => toCell(record[h], fieldType(schema, h)));
 }
 
 export function rowToRecord(
@@ -75,8 +75,7 @@ export function rowToRecord(
 ): Record<string, unknown> {
   const record: Record<string, unknown> = {};
   headers.forEach((h, i) => {
-    const type = schema?.fields[h]?.type ?? FieldType.STRING;
-    record[h] = fromCell(cells[i], type);
+    record[h] = fromCell(cells[i], fieldType(schema, h));
   });
   return record;
 }
@@ -86,7 +85,7 @@ export function coerceValue(value: unknown, type: FieldTypeName | undefined): un
   return type ? fromCell(value, type) : value;
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
@@ -118,8 +117,8 @@ const GVIZ_DATE = /^Date\((\d+),(\d+),(\d+)(?:,(\d+),(\d+),(\d+))?\)$/;
 function parseGvizDate(v: string): { date: string; datetime: string } | null {
   const m = v.match(GVIZ_DATE);
   if (!m) return null;
-  const pad = (n: string | undefined) => String(Number(n ?? 0)).padStart(2, "0");
-  const date = `${m[1]}-${pad(String(Number(m[2]) + 1))}-${pad(m[3])}`;
+  const pad = (n: string | number | undefined) => String(Number(n ?? 0)).padStart(2, "0");
+  const date = `${m[1]}-${pad(Number(m[2]) + 1)}-${pad(m[3])}`;
   const datetime = m[4] !== undefined ? `${date}T${pad(m[4])}:${pad(m[5])}:${pad(m[6])}` : `${date}T00:00:00`;
   return { date, datetime };
 }

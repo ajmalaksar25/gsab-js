@@ -47,10 +47,16 @@ export function gsabConfigDir(): string {
   return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "gsab");
 }
 
-function readInstalledClient(path: string): { client_id: string; client_secret: string } {
+function readFileWithoutBom(path: string): string {
+  return readFileSync(path, "utf-8").replace(/^\uFEFF/, "");
+}
+
+type InstalledClient = { client_id: string; client_secret: string };
+
+function readInstalledClient(path: string): InstalledClient {
   let raw: { installed?: Record<string, string>; web?: Record<string, string> };
   try {
-    raw = JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+    raw = JSON.parse(readFileWithoutBom(path));
   } catch (e) {
     throw new AuthError(
       `${path} is not valid JSON (${(e as Error).message}). Reinstall the gsab Python CLI and run ` +
@@ -85,8 +91,11 @@ async function loadLoopbackDeps(): Promise<{
   }
 }
 
-/** Sign in with Google loopback OAuth, cache the refresh token, and lazily load the optional auth deps. */
-export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credentials> {
+type OAuth2Client = import("google-auth-library").OAuth2Client;
+
+async function signInLoopback(
+  opts: LoopbackOptions,
+): Promise<{ client: OAuth2Client; installed: InstalledClient; tokenPath: string }> {
   const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
   const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
   const scopes = opts.scopes ?? [DRIVE_FILE];
@@ -97,19 +106,17 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
         "(pip install gsab) and run `gsab auth login` once, or pass { clientSecretPath }.",
     );
   }
-  const { client_id, client_secret } = readInstalledClient(clientSecretPath);
+  const installed = readInstalledClient(clientSecretPath);
   const { authenticate, OAuth2Client } = await loadLoopbackDeps();
 
-  let client: import("google-auth-library").OAuth2Client;
+  let client: OAuth2Client;
   const cached = readToken(tokenPath);
   if (cached?.refresh_token && tokenScopesSatisfied(cached, scopes)) {
-    client = new OAuth2Client({ clientId: client_id, clientSecret: client_secret });
+    client = new OAuth2Client({ clientId: installed.client_id, clientSecret: installed.client_secret });
     client.setCredentials(cached);
   } else {
     // local-auth bundles its own google-auth-library copy, so cast through unknown.
-    client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as import(
-      "google-auth-library"
-    ).OAuth2Client;
+    client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as OAuth2Client;
     if (client.credentials?.refresh_token) {
       writeToken(tokenPath, client.credentials as Record<string, unknown>);
     }
@@ -119,7 +126,12 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
       writeToken(tokenPath, { ...(readToken(tokenPath) ?? {}), ...t } as Record<string, unknown>);
     } catch {}
   });
+  return { client, installed, tokenPath };
+}
 
+/** Sign in with Google loopback OAuth, cache the refresh token, and lazily load the optional auth deps. */
+export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credentials> {
+  const { client, tokenPath } = await signInLoopback(opts);
   return {
     invalidate(): void {
       // google-auth-library refreshes once access_token is absent or expiring.
@@ -144,10 +156,7 @@ export async function loopbackAuth(opts: LoopbackOptions = {}): Promise<Credenti
 export async function deployEnv(
   opts: LoopbackOptions & { split?: boolean } = {},
 ): Promise<Record<string, string>> {
-  await loopbackAuth(opts);
-  const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
-  const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
-  const { client_id, client_secret } = readInstalledClient(clientSecretPath);
+  const { installed, tokenPath } = await signInLoopback(opts);
   const refresh = readToken(tokenPath)?.refresh_token;
   if (typeof refresh !== "string" || !refresh) {
     throw new AuthError(
@@ -157,19 +166,17 @@ export async function deployEnv(
   }
   if (opts.split) {
     return {
-      GSAB_CLIENT_ID: client_id,
-      GSAB_CLIENT_SECRET: client_secret,
+      GSAB_CLIENT_ID: installed.client_id,
+      GSAB_CLIENT_SECRET: installed.client_secret,
       GSAB_REFRESH_TOKEN: refresh,
     };
   }
-  return {
-    GSAB_CREDENTIALS: packCredentials({ client_id, client_secret, refresh_token: refresh }),
-  };
+  return { GSAB_CREDENTIALS: packCredentials({ ...installed, refresh_token: refresh }) };
 }
 
 /** Load an AccessPolicy JSON profile (the same snake_case file Python gsab writes). */
 export function loadAccessPolicy(path: string): AccessPolicy {
-  return AccessPolicy.fromJSON(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+  return AccessPolicy.fromJSON(readFileWithoutBom(path));
 }
 
 /** Save an AccessPolicy JSON profile; the in-memory activity hook is not serialized. */

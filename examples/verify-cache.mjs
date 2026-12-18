@@ -1,9 +1,9 @@
 import { connect, createCache } from "gsab-js";
 
-const URL =
+const PUBLIC_SAMPLE_URL =
   "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit";
 
-const db = connect(URL).sheet();
+const db = connect(PUBLIC_SAMPLE_URL).sheet();
 const cache = createCache(db, { interval: 3000 });
 
 cache.on("ready", (rows) => console.log(`  ready         → ${rows.length} rows cached`));

@@ -26,12 +26,7 @@ export function errorForStatus(status: number, detail: string): GSABError {
     );
   }
   if (status === 403) {
-    if (
-      low.includes("quota") ||
-      low.includes("rate limit") ||
-      low.includes("ratelimit") ||
-      low.includes("user rate limit")
-    ) {
+    if (/quota|rate ?limit/.test(low)) {
       return new QuotaExceededError(`Google API quota exceeded (${detail}). Wait, then retry.`);
     }
     return new PermissionDeniedError(
