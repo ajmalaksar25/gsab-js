@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 — 2026-12-18
+
+Internal cleanup with no behavior changes: leaner core and periphery. All public exports are unchanged.
+
+- **Core** — one tab-metadata lookup replaces the separate `_findSheetGid()`/`_sheetGid(refresh)` paths. Shared helpers now cover key resolution, empty-filter guards, writable checks, `batchUpdate` requests and A1 ranges. The 401 refresh in `fetchWithRetry` runs once, outside the backoff loop. `_parseReadRows()` now accepts plain `Row[]`.
+- **Periphery** — `refreshTokenAuth()`, `serviceAccountAuth()` and `gisAuth()` share one token cache. `loopbackAuth()` and `deployEnv()` share one sign-in flow. The packed-vs-split credential precedence, the backoff cap and the legacy no-scope token rule are now named in code. `useSheet()` builds its store only from memoized options.
+- **Added** — `SheetCache.needsStart`, a read-only getter (`!running && !loaded`).
+- **Build** — `npm run build` clears `dist/` once before tsdown runs. Before this, two parallel tsdown configs could each clean the output, which sometimes deleted `dist/cli.js`.
+
 ## 0.3.1 — 2026-12-18
 
 Lean cleanup pass and Next.js/webpack bundler polish.
