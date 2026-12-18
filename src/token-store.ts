@@ -26,10 +26,15 @@ export function writeToken(path: string, creds: Record<string, unknown>): void {
   }
 }
 
-export function tokenScopesSatisfied(cached: Record<string, unknown>, scopes: string[]): boolean {
+function grantedScopes(cached: Record<string, unknown>): string[] {
   const raw = cached.scope ?? cached.scopes;
-  const grantedList = Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? raw.split(/\s+/) : [];
-  if (!grantedList.length) return true;
-  const granted = new Set(grantedList);
-  return scopes.every((s) => granted.has(s));
+  if (Array.isArray(raw)) return raw.map(String);
+  return typeof raw === "string" ? raw.split(/\s+/) : [];
+}
+
+export function tokenScopesSatisfied(cached: Record<string, unknown>, scopes: string[]): boolean {
+  const granted = grantedScopes(cached);
+  const legacyTokenWithoutScopeMetadata = granted.length === 0;
+  if (legacyTokenWithoutScopeMetadata) return true;
+  return scopes.every((s) => granted.includes(s));
 }

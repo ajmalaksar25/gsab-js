@@ -7,42 +7,35 @@ const subtle = globalThis.crypto?.subtle ?? webcrypto.subtle;
 import { gisAuth, refreshTokenAuth, serviceAccountAuth } from "../src/auth.ts";
 import type { GisTokenClient, GisTokenResponse } from "../src/auth.ts";
 import { AuthError } from "../src/errors.ts";
+import { jsonResponse } from "./helpers.ts";
 
-function installFetch(handler: (url: string, init: RequestInit) => Promise<Response> | Response) {
-  const calls: { url: string; init: RequestInit; body: string }[] = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(url), init, body: String(init.body ?? "") });
-    return handler(String(url), init);
-  }) as typeof fetch;
-  return { calls, restore: () => (globalThis.fetch = orig) };
-}
+type TokenCall = { url: string; init: RequestInit; body: string };
 
 async function withAuthFetch<T>(
-  handler: (url: string, init: RequestInit) => Promise<Response> | Response,
-  fn: (calls: { url: string; init: RequestInit; body: string }[]) => Promise<T> | T,
+  handler: () => Response,
+  fn: (calls: TokenCall[]) => Promise<T> | T,
 ): Promise<T> {
-  const mock = installFetch(handler);
+  const calls: TokenCall[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init: RequestInit = {}) => {
+    calls.push({ url: String(url), init, body: String(init.body ?? "") });
+    return handler();
+  }) as typeof fetch;
   try {
-    return await fn(mock.calls);
+    return await fn(calls);
   } finally {
-    mock.restore();
+    globalThis.fetch = original;
   }
 }
 
-function tokenJson(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-}
+const SPLIT = { clientId: "cid", clientSecret: "sec", refreshToken: "ref" };
 
 test("refreshTokenAuth exchanges over Web fetch, caches, single-flights, and invalidates", async () => {
   let n = 0;
   await withAuthFetch(
-    () => tokenJson({ access_token: `access-${++n}`, expires_in: 3600 }),
+    () => jsonResponse({ access_token: `access-${++n}`, expires_in: 3600 }),
     async (calls) => {
-      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      const auth = refreshTokenAuth(SPLIT);
       const [a, b] = await Promise.all([auth.getToken(), auth.getToken()]);
       assert.equal(a, "access-1");
       assert.equal(b, "access-1");
@@ -67,9 +60,9 @@ test("refreshTokenAuth exchanges over Web fetch, caches, single-flights, and inv
 test("refreshTokenAuth treats tokens inside the 60s expiry margin as expired", async () => {
   let n = 0;
   await withAuthFetch(
-    () => tokenJson({ access_token: `short-${++n}`, expires_in: 30 }),
+    () => jsonResponse({ access_token: `short-${++n}`, expires_in: 30 }),
     async (calls) => {
-      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      const auth = refreshTokenAuth(SPLIT);
       assert.equal(await auth.getToken(), "short-1");
       assert.equal(await auth.getToken(), "short-2");
       assert.equal(calls.length, 2);
@@ -82,7 +75,7 @@ test("refreshTokenAuth accepts packed credentials without Node Buffer or google-
     JSON.stringify({ client_id: "packed-id", client_secret: "packed-secret", refresh_token: "packed-ref" }),
   ).toString("base64url");
   await withAuthFetch(
-    () => tokenJson({ access_token: "tok", expires_in: 3600 }),
+    () => jsonResponse({ access_token: "tok", expires_in: 3600 }),
     async (calls) => {
       const auth = refreshTokenAuth({ credentials: packed });
       assert.equal(await auth.getToken(), "tok");
@@ -96,9 +89,9 @@ test("refreshTokenAuth accepts packed credentials without Node Buffer or google-
 
 test("refreshTokenAuth maps token endpoint failures to AuthError", async () => {
   await withAuthFetch(
-    () => tokenJson({ error: "invalid_grant", error_description: "Token has been revoked" }, 400),
+    () => jsonResponse({ error: "invalid_grant", error_description: "Token has been revoked" }, 400),
     async () => {
-      const auth = refreshTokenAuth({ clientId: "cid", clientSecret: "sec", refreshToken: "ref" });
+      const auth = refreshTokenAuth(SPLIT);
       await assert.rejects(
         () => auth.getToken(),
         (e: unknown) => e instanceof AuthError && /Token has been revoked/.test((e as Error).message),
@@ -106,6 +99,7 @@ test("refreshTokenAuth maps token endpoint failures to AuthError", async () => {
     },
   );
 });
+
 async function rsaPemKeyPair() {
   const pair = await subtle.generateKey(
     {
@@ -129,7 +123,7 @@ test("serviceAccountAuth signs a valid RS256 JWT with Web Crypto and exchanges i
   const { pair, pem } = await rsaPemKeyPair();
   let n = 0;
   await withAuthFetch(
-    () => tokenJson({ access_token: `sa-${++n}`, expires_in: 3600 }),
+    () => jsonResponse({ access_token: `sa-${++n}`, expires_in: 3600 }),
     async (calls) => {
       const auth = serviceAccountAuth({
         key: JSON.stringify({
@@ -176,7 +170,7 @@ test("serviceAccountAuth signs a valid RS256 JWT with Web Crypto and exchanges i
 test("serviceAccountAuth accepts a key object and uses its token_uri", async () => {
   const { pem } = await rsaPemKeyPair();
   await withAuthFetch(
-    () => tokenJson({ access_token: "tok", expires_in: 3600 }),
+    () => jsonResponse({ access_token: "tok", expires_in: 3600 }),
     async (calls) => {
       const auth = serviceAccountAuth({
         key: {
@@ -201,10 +195,12 @@ test("serviceAccountAuth validates missing and malformed keys as AuthError", () 
 });
 
 function fakeGisClient(responseFor: (requestCount: number) => GisTokenResponse) {
-  const client: GisTokenClient & { requests: number } = {
+  const client: GisTokenClient & { requests: number; prompts: unknown[] } = {
     requests: 0,
-    requestAccessToken() {
+    prompts: [],
+    requestAccessToken(overrides) {
       this.requests += 1;
+      this.prompts.push(overrides?.prompt);
       const count = this.requests;
       queueMicrotask(() => this.callback?.(responseFor(count)));
     },
@@ -224,6 +220,16 @@ test("gisAuth caches GIS tokens, coalesces concurrent requests, and invalidates"
   auth.invalidate!();
   assert.equal(await auth.getToken(), "gis-2");
   assert.equal(client.requests, 2);
+});
+
+test("gisAuth prompts with the configured prompt until it holds a token, then silently", async () => {
+  const client = fakeGisClient((n) => ({ access_token: `gis-${n}`, expires_in: 30 }));
+  const auth = gisAuth({ client, prompt: "consent" });
+  assert.equal(await auth.getToken(), "gis-1");
+  assert.equal(await auth.getToken(), "gis-2");
+  auth.invalidate!();
+  assert.equal(await auth.getToken(), "gis-3");
+  assert.deepEqual(client.prompts, ["consent", "", "consent"]);
 });
 
 test("gisAuth can initialize a token client from clientId/scope and surfaces GIS errors", async () => {

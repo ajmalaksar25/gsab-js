@@ -13,6 +13,8 @@ export type CacheEvent = "insert" | "update" | "delete" | "change" | "ready" | "
 
 type Handler = (...args: any[]) => void;
 
+const MAX_BACKOFF_DOUBLINGS = 6;
+
 function pageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
@@ -60,6 +62,16 @@ export class SheetCache<TRow extends Row = Row> {
 
   private _k(row: TRow): unknown {
     return this.key ? row[this.key] : JSON.stringify(row);
+  }
+
+  private _commit(next: Map<unknown, TRow>): void {
+    this.snapshot = next;
+    this._loaded = true;
+    this.pollFailures = 0;
+  }
+
+  private _index(rows: TRow[]): Map<unknown, TRow> {
+    return new Map(rows.map((r) => [this._k(r), r]));
   }
 
   /** Subscribe to insert/update/delete/change/ready/sync/error events. */
@@ -114,6 +126,10 @@ export class SheetCache<TRow extends Row = Row> {
     return this._loaded;
   }
 
+  get needsStart(): boolean {
+    return !this.running && !this._loaded;
+  }
+
   /** Read and diff once, coalescing overlapping refreshes into one read. */
   refresh(): Promise<void> {
     return (this.inflight ??= this._refresh().finally(() => (this.inflight = undefined)));
@@ -123,7 +139,7 @@ export class SheetCache<TRow extends Row = Row> {
     const generation = this.generation;
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
-    const next = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
+    const next = this._index(rows);
     const added: TRow[] = [];
     const updated: [TRow, TRow | undefined][] = [];
     const removed: TRow[] = [];
@@ -135,9 +151,7 @@ export class SheetCache<TRow extends Row = Row> {
     for (const [k, row] of this.snapshot) {
       if (!next.has(k)) removed.push(row);
     }
-    this.snapshot = next;
-    this._loaded = true;
-    this.pollFailures = 0;
+    this._commit(next);
     for (const row of added) this._emit("insert", row);
     for (const [row, prev] of updated) this._emit("update", row, prev);
     for (const row of removed) this._emit("delete", row);
@@ -170,8 +184,9 @@ export class SheetCache<TRow extends Row = Row> {
   }
 
   private async _start(controller: AbortController): Promise<this> {
+    const superseded = () => controller.signal.aborted || this.controller !== controller;
     if (this.inflight) await this.inflight.catch(() => {});
-    if (controller.signal.aborted || this.controller !== controller) return this;
+    if (superseded()) return this;
     let rows: TRow[];
     try {
       rows = await this.manager.read(this.filters);
@@ -179,10 +194,8 @@ export class SheetCache<TRow extends Row = Row> {
       if (this.controller === controller) this.stop();
       throw e;
     }
-    if (controller.signal.aborted || this.controller !== controller) return this;
-    this.snapshot = new Map<unknown, TRow>(rows.map((r) => [this._k(r), r]));
-    this._loaded = true;
-    this.pollFailures = 0;
+    if (superseded()) return this;
+    this._commit(this._index(rows));
     this._emit("ready", this.all());
     const task = this._loop(controller.signal).finally(() => {
       if (this.task === task) this.task = undefined;
@@ -192,7 +205,7 @@ export class SheetCache<TRow extends Row = Row> {
   }
 
   private _pollDelay(): number {
-    return this.interval * 2 ** Math.min(this.pollFailures, 6);
+    return this.interval * 2 ** Math.min(this.pollFailures, MAX_BACKOFF_DOUBLINGS);
   }
 
   private async _loop(signal: AbortSignal): Promise<void> {

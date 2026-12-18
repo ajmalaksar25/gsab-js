@@ -50,10 +50,6 @@ function normRole(role: string): CanonicalShareRole {
   return normalized;
 }
 
-function firstDefined<T>(...values: (T | undefined)[]): T | undefined {
-  return values.find((v) => v !== undefined);
-}
-
 /** Guardrails for one SheetManager. */
 export class AccessPolicy {
   readOnly: boolean;
@@ -164,20 +160,18 @@ export class AccessPolicy {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new ValidationError("AccessPolicy JSON must be an object.");
     }
-    const opts: AccessPolicyOptions = {};
-    const readOnly = firstDefined(data.read_only, data.readOnly);
-    if (readOnly !== undefined) opts.readOnly = Boolean(readOnly);
-    const allowed = firstDefined(data.allowed_sheets, data.allowedSheets);
-    if (allowed !== undefined) opts.allowedSheets = allowed as string[] | null;
-    const allowShare = firstDefined(data.allow_share, data.allowShare);
-    if (allowShare !== undefined) opts.allowShare = Boolean(allowShare);
-    const defaultRole = firstDefined(data.default_share_role, data.defaultShareRole);
-    if (defaultRole !== undefined) opts.defaultShareRole = String(defaultRole);
-    const maxRole = firstDefined(data.max_share_role, data.maxShareRole);
-    if (maxRole !== undefined) opts.maxShareRole = String(maxRole);
-    const confirm = firstDefined(data.confirm_destructive, data.confirmDestructive);
-    if (confirm !== undefined) opts.confirmDestructive = Boolean(confirm);
-    return new AccessPolicy(opts);
+    const field = <T>(snake: string, camel: string, convert: (v: unknown) => T): T | undefined => {
+      const value = data[snake] !== undefined ? data[snake] : data[camel];
+      return value === undefined ? undefined : convert(value);
+    };
+    return new AccessPolicy({
+      readOnly: field("read_only", "readOnly", Boolean),
+      allowedSheets: field("allowed_sheets", "allowedSheets", (v) => v as string[] | null),
+      allowShare: field("allow_share", "allowShare", Boolean),
+      defaultShareRole: field("default_share_role", "defaultShareRole", String),
+      maxShareRole: field("max_share_role", "maxShareRole", String),
+      confirmDestructive: field("confirm_destructive", "confirmDestructive", Boolean),
+    });
   }
 }
 

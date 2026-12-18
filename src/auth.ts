@@ -20,9 +20,8 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(value: string): Uint8Array {
-  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+function base64ToBytes(base64: string): Uint8Array {
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
   const g = globalThis as Record<string, any>;
   if (typeof g.Buffer !== "undefined") return new Uint8Array(g.Buffer.from(padded, "base64"));
   const binary = atob(padded);
@@ -31,23 +30,24 @@ function base64UrlToBytes(value: string): Uint8Array {
   return out;
 }
 
-function utf8ToBase64Url(value: string): string {
-  return bytesToBase64Url(new TextEncoder().encode(value));
+function jsonToBase64Url(value: unknown): string {
+  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 }
 
-function base64UrlToUtf8(value: string): string {
-  return new TextDecoder().decode(base64UrlToBytes(value));
+function base64UrlToJson(value: string): any {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  return JSON.parse(new TextDecoder().decode(base64ToBytes(base64)));
 }
 
 export function packCredentials(c: PackedCredentials): string {
-  return utf8ToBase64Url(JSON.stringify(c));
+  return jsonToBase64Url(c);
 }
 
 type PackedCredentials = { client_id: string; client_secret: string; refresh_token: string };
 
 function unpackCredentials(blob: string): PackedCredentials {
   try {
-    const c = JSON.parse(base64UrlToUtf8(blob.trim()));
+    const c = base64UrlToJson(blob.trim());
     if (c.client_id && c.client_secret && c.refresh_token) return c;
   } catch {}
   throw new AuthError(
@@ -63,12 +63,24 @@ interface TokenResponse {
   error_description?: string;
 }
 
+interface IssuedToken {
+  token: string;
+  expiresAt: number;
+}
+
+const DEFAULT_TOKEN_LIFETIME_S = 3600;
+
+function expiresAtFrom(expiresIn: number | string | undefined): number {
+  const seconds = Number(expiresIn ?? DEFAULT_TOKEN_LIFETIME_S);
+  return Date.now() + (Number.isFinite(seconds) ? seconds : DEFAULT_TOKEN_LIFETIME_S) * 1000;
+}
+
 async function postTokenRequest(
   params: Record<string, string>,
   what: string,
   tokenUri = TOKEN_URI,
   networkAction = "refreshing Google credentials",
-): Promise<{ token: string; expiresAt: number }> {
+): Promise<IssuedToken> {
   let resp: Response;
   try {
     resp = await fetch(tokenUri, {
@@ -89,11 +101,7 @@ async function postTokenRequest(
       `Google ${what} failed (${detail}). Check the credentials, scopes, and whether the grant was revoked.`,
     );
   }
-  const expiresIn = Number(body.expires_in ?? 3600);
-  return {
-    token: body.access_token,
-    expiresAt: Date.now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000,
-  };
+  return { token: body.access_token, expiresAt: expiresAtFrom(body.expires_in) };
 }
 
 class TokenCache {
@@ -101,26 +109,21 @@ class TokenCache {
   private expiresAt = 0;
   private inflight?: Promise<string>;
   private generation = 0;
-  private margin: number;
-  private refreshOnce: () => Promise<{ token: string; expiresAt: number }>;
 
-  constructor(refreshOnce: () => Promise<{ token: string; expiresAt: number }>, marginMs = EXPIRY_MARGIN_MS) {
-    this.refreshOnce = refreshOnce;
-    this.margin = marginMs;
-  }
+  constructor(private issue: () => Promise<IssuedToken>) {}
 
-  valid(): boolean {
-    return this.token !== null && Date.now() < this.expiresAt - this.margin;
+  get hasToken(): boolean {
+    return this.token !== null;
   }
 
   async get(): Promise<string> {
-    if (this.valid()) return this.token!;
+    if (this.token !== null && Date.now() < this.expiresAt - EXPIRY_MARGIN_MS) return this.token;
     return (this.inflight ??= this.refresh().finally(() => (this.inflight = undefined)));
   }
 
   private async refresh(): Promise<string> {
     const generation = this.generation;
-    const next = await this.refreshOnce();
+    const next = await this.issue();
     if (generation === this.generation) {
       this.token = next.token;
       this.expiresAt = next.expiresAt;
@@ -132,6 +135,10 @@ class TokenCache {
     this.generation += 1;
     this.token = null;
     this.expiresAt = 0;
+  }
+
+  credentials(): Credentials {
+    return { getToken: () => this.get(), invalidate: () => this.invalidate() };
   }
 }
 
@@ -146,20 +153,26 @@ export interface RefreshTokenOptions {
   credentials?: string;
 }
 
+type MaybeRefreshCredentials = { clientId?: string; clientSecret?: string; refreshToken?: string };
+
+function resolveRefreshCredentials(opts: RefreshTokenOptions): MaybeRefreshCredentials {
+  const passedSplitValues =
+    opts.clientId !== undefined || opts.clientSecret !== undefined || opts.refreshToken !== undefined;
+  const packed = opts.credentials ?? env("GSAB_CREDENTIALS");
+  if (packed && !passedSplitValues) {
+    const c = unpackCredentials(packed);
+    return { clientId: c.client_id, clientSecret: c.client_secret, refreshToken: c.refresh_token };
+  }
+  return {
+    clientId: opts.clientId ?? env("GSAB_CLIENT_ID"),
+    clientSecret: opts.clientSecret ?? env("GSAB_CLIENT_SECRET"),
+    refreshToken: opts.refreshToken ?? env("GSAB_REFRESH_TOKEN"),
+  };
+}
+
 /** Refresh-token credentials for servers and Edge runtimes; reads GSAB_CREDENTIALS or the split env trio. */
 export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
-  let clientId = opts.clientId ?? env("GSAB_CLIENT_ID");
-  let clientSecret = opts.clientSecret ?? env("GSAB_CLIENT_SECRET");
-  let refreshToken = opts.refreshToken ?? env("GSAB_REFRESH_TOKEN");
-  const packed = opts.credentials ?? env("GSAB_CREDENTIALS");
-  const anyExplicitSplit =
-    opts.clientId !== undefined || opts.clientSecret !== undefined || opts.refreshToken !== undefined;
-  if (packed && !anyExplicitSplit) {
-    const c = unpackCredentials(packed);
-    clientId = c.client_id;
-    clientSecret = c.client_secret;
-    refreshToken = c.refresh_token;
-  }
+  const { clientId, clientSecret, refreshToken } = resolveRefreshCredentials(opts);
   if (!clientId || !clientSecret || !refreshToken) {
     const missing = [
       !clientId && "GSAB_CLIENT_ID",
@@ -176,22 +189,13 @@ export function refreshTokenAuth(opts: RefreshTokenOptions = {}): Credentials {
           "need this — loopbackAuth() signs in by itself.",
     );
   }
-
-  const cache = new TokenCache(() =>
-    postTokenRequest(
-      {
-        client_id: clientId!,
-        client_secret: clientSecret!,
-        refresh_token: refreshToken!,
-        grant_type: "refresh_token",
-      },
-      "token refresh",
-    ),
-  );
-  return {
-    getToken: () => cache.get(),
-    invalidate: () => cache.invalidate(),
+  const params = {
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
   };
+  return new TokenCache(() => postTokenRequest(params, "token refresh")).credentials();
 }
 
 export interface ServiceAccountKey {
@@ -236,7 +240,7 @@ function pemToDer(pem: string): Uint8Array {
     .replace(/-----END (?:RSA )?PRIVATE KEY-----/g, "")
     .replace(/\s+/g, "");
   if (!body) throw new AuthError("The service-account private_key is not a PEM private key.");
-  return base64UrlToBytes(body.replace(/\+/g, "-").replace(/\//g, "_"));
+  return base64ToBytes(body);
 }
 
 async function getSubtle(): Promise<SubtleCrypto> {
@@ -271,56 +275,43 @@ async function importPrivateKey(pem: string): Promise<CryptoKey> {
 
 /** Zero-dependency service-account credentials using Web Crypto RS256 JWTs and Web fetch. */
 export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Credentials {
-  const keyInput = opts.key ?? opts.serviceAccount ?? env("GSAB_SERVICE_ACCOUNT_JSON");
-  const key = parseServiceAccountKey(keyInput);
+  const key = parseServiceAccountKey(opts.key ?? opts.serviceAccount ?? env("GSAB_SERVICE_ACCOUNT_JSON"));
   const scopes = Array.isArray(opts.scopes) ? opts.scopes.join(" ") : opts.scopes || SHEETS_SCOPE;
   const tokenUri = key.token_uri || TOKEN_URI;
   let keyPromise: Promise<CryptoKey> | undefined;
 
-  const cache = new TokenCache(async () => {
+  const signedAssertion = async (): Promise<string> => {
     keyPromise ??= importPrivateKey(key.private_key).catch((e) => {
       keyPromise = undefined;
       throw e;
     });
     const signingKey = await keyPromise;
     const now = Math.floor(Date.now() / 1000);
-    const header = utf8ToBase64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-    const claims = utf8ToBase64Url(
-      JSON.stringify({
-        iss: key.client_email,
-        scope: scopes,
-        aud: tokenUri,
-        iat: now,
-        exp: now + 3600,
-      }),
-    );
+    const header = jsonToBase64Url({ alg: "RS256", typ: "JWT" });
+    const claims = jsonToBase64Url({
+      iss: key.client_email,
+      scope: scopes,
+      aud: tokenUri,
+      iat: now,
+      exp: now + DEFAULT_TOKEN_LIFETIME_S,
+    });
     const unsigned = `${header}.${claims}`;
     const subtle = await getSubtle();
-    const signature = await subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      signingKey,
-      new TextEncoder().encode(unsigned),
-    );
-    const assertion = `${unsigned}.${bytesToBase64Url(new Uint8Array(signature))}`;
-    return postTokenRequest(
-      { grant_type: JWT_GRANT, assertion },
+    const signature = await subtle.sign("RSASSA-PKCS1-v1_5", signingKey, new TextEncoder().encode(unsigned));
+    return `${unsigned}.${bytesToBase64Url(new Uint8Array(signature))}`;
+  };
+
+  return new TokenCache(async () =>
+    postTokenRequest(
+      { grant_type: JWT_GRANT, assertion: await signedAssertion() },
       "service-account token exchange",
       tokenUri,
       "exchanging the service-account JWT",
-    );
-  });
-
-  return {
-    getToken: () => cache.get(),
-    invalidate: () => cache.invalidate(),
-  };
+    ),
+  ).credentials();
 }
 
-export interface GisTokenResponse {
-  access_token?: string;
-  expires_in?: number | string;
-  error?: string;
-  error_description?: string;
+export interface GisTokenResponse extends TokenResponse {
   [key: string]: unknown;
 }
 
@@ -366,22 +357,17 @@ export function gisAuth(opts: GisAuthOptions): Credentials {
       error_callback: (err: GisErrorResponse) => activeErrorHandler?.(err),
     }) as GisTokenClient;
   }
+  const tokenClient = client;
 
-  let token: string | null = null;
-  let expiresAt = 0;
-  let inflight: Promise<string> | undefined;
-  let generation = 0;
-
-  const requestToken = (): Promise<string> => {
-    const gen = generation;
-    inflight ??= new Promise<string>((resolve, reject) => {
+  const cache: TokenCache = new TokenCache(() =>
+    new Promise<IssuedToken>((resolve, reject) => {
       const failPopup = (err: GisErrorResponse) => {
         const detail = err?.message || err?.type || "sign-in popup closed";
         reject(new AuthError(`Google sign-in aborted (${detail}).`));
       };
       activeErrorHandler = failPopup;
-      client!.error_callback = failPopup;
-      client!.callback = (response) => {
+      tokenClient.error_callback = failPopup;
+      tokenClient.callback = (response) => {
         if (response.error || !response.access_token) {
           reject(
             new AuthError(
@@ -390,34 +376,16 @@ export function gisAuth(opts: GisAuthOptions): Credentials {
           );
           return;
         }
-        const expiresIn = Number(response.expires_in ?? 3600);
-        if (gen === generation) {
-          token = response.access_token;
-          expiresAt = Date.now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000;
-        }
-        resolve(response.access_token);
+        resolve({ token: response.access_token, expiresAt: expiresAtFrom(response.expires_in) });
       };
       try {
-        client!.requestAccessToken({ prompt: token ? "" : (opts.prompt ?? "") });
+        tokenClient.requestAccessToken({ prompt: cache.hasToken ? "" : (opts.prompt ?? "") });
       } catch (e) {
         reject(new AuthError(`Google sign-in could not start (${(e as Error).message}).`, { cause: e }));
       }
     }).finally(() => {
       activeErrorHandler = undefined;
-      inflight = undefined;
-    });
-    return inflight;
-  };
-
-  return {
-    getToken(): Promise<string> {
-      if (token && Date.now() < expiresAt - EXPIRY_MARGIN_MS) return Promise.resolve(token);
-      return requestToken();
-    },
-    invalidate(): void {
-      generation += 1;
-      token = null;
-      expiresAt = 0;
-    },
-  };
+    }),
+  );
+  return cache.credentials();
 }

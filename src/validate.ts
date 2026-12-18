@@ -1,3 +1,4 @@
+import { BOOLEAN_WORDS, isPlainObject } from "./coerce";
 import { FieldType } from "./schema";
 import type { Schema } from "./schema";
 import { ValidationError } from "./errors";
@@ -8,15 +9,12 @@ function isMissing(v: unknown): boolean {
 
 function cloneDefault(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(cloneDefault);
-  if (v && typeof v === "object") {
-    const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {
-      const out: Record<string, unknown> = Object.create(proto);
-      for (const [k, val] of Object.entries(v)) out[k] = cloneDefault(val);
-      return out;
-    }
-    if (typeof structuredClone === "function") return structuredClone(v);
+  if (isPlainObject(v)) {
+    const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(v));
+    for (const [k, val] of Object.entries(v)) out[k] = cloneDefault(val);
+    return out;
   }
+  if (v && typeof v === "object" && typeof structuredClone === "function") return structuredClone(v);
   return v;
 }
 
@@ -33,17 +31,9 @@ function isJsonValue(v: unknown, seen = new Set<object>()): boolean {
   if (v === null) return true;
   if (typeof v === "string" || typeof v === "boolean") return true;
   if (typeof v === "number") return Number.isFinite(v);
-  if (!v || typeof v !== "object" || seen.has(v)) return false;
-  if (Array.isArray(v)) {
-    seen.add(v);
-    const ok = v.every((x) => isJsonValue(x, seen));
-    seen.delete(v);
-    return ok;
-  }
-  const proto = Object.getPrototypeOf(v);
-  if (proto !== Object.prototype && proto !== null) return false;
+  if (!(Array.isArray(v) || isPlainObject(v)) || seen.has(v)) return false;
   seen.add(v);
-  const ok = Object.values(v).every((x) => isJsonValue(x, seen));
+  const ok = (Array.isArray(v) ? v : Object.values(v)).every((x) => isJsonValue(x, seen));
   seen.delete(v);
   return ok;
 }
@@ -79,23 +69,21 @@ export function validateRecord(
     const f = schema.fields[name];
     const present = Object.prototype.hasOwnProperty.call(record, name);
     const v = record[name];
+    const numeric = f.type === FieldType.INTEGER || f.type === FieldType.FLOAT;
+    const mandatory = f.required || f.primaryKey;
     if (isMissing(v)) {
-      if (
-        present &&
-        v === "" &&
-        (f.type === FieldType.INTEGER || f.type === FieldType.FLOAT)
-      ) {
+      if (present && v === "" && numeric) {
         throw new ValidationError(`Field '${name}' must be a number (got an empty string).`);
       }
       if (partial && !present) continue;
-      if (partial && (f.required || f.primaryKey)) {
+      if (partial && mandatory) {
         throw new ValidationError(`Field '${name}' is required and cannot be cleared.`);
       }
       if (partial || f.default !== undefined) continue;
-      if (f.required || f.primaryKey) throw new ValidationError(`Field '${name}' is required.`);
+      if (mandatory) throw new ValidationError(`Field '${name}' is required.`);
       continue;
     }
-    if (f.type === FieldType.INTEGER || f.type === FieldType.FLOAT) {
+    if (numeric) {
       if (typeof v === "boolean" || Array.isArray(v) || (typeof v !== "number" && typeof v !== "string")) {
         throw new ValidationError(`Field '${name}' must be a number (got ${JSON.stringify(v)}).`);
       }
@@ -119,7 +107,7 @@ export function validateRecord(
       const ok =
         typeof v === "boolean" ||
         (typeof v === "number" && (v === 0 || v === 1)) ||
-        (typeof v === "string" && /^(true|false|1|0|yes|no)$/i.test(v.trim()));
+        (typeof v === "string" && BOOLEAN_WORDS.has(v.trim().toLowerCase()));
       if (!ok) throw new ValidationError(`Field '${name}' must be a boolean (got ${JSON.stringify(v)}).`);
     } else if (f.type === FieldType.DATE || f.type === FieldType.DATETIME) {
       if (!isValidDateString(v, f.type === FieldType.DATETIME)) {

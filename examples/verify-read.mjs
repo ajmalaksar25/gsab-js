@@ -1,4 +1,4 @@
-import { connect } from "../dist/index.js";
+import { connect } from "gsab-js";
 
 const PUBLIC_SAMPLE = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
 const db = connect(PUBLIC_SAMPLE).sheet();

@@ -30,12 +30,14 @@ function renderHook<T>(useHook: () => T, wrap?: (node: React.ReactNode) => React
     return null;
   }
   const root = createRoot(document.createElement("div"));
-  act(() => root.render(wrap ? wrap(React.createElement(Probe)) : React.createElement(Probe)));
+  const render = () => act(() => root.render(wrap ? wrap(React.createElement(Probe)) : React.createElement(Probe)));
+  render();
   let mounted = true;
   const hook = {
     get current() {
       return results[results.length - 1];
     },
+    rerender: render,
     unmount: () => {
       if (!mounted) return;
       mounted = false;
@@ -57,6 +59,18 @@ function sharedSheet(rowsOrManager: any) {
   const cache = createCache(manager, { key: "id", interval: 60_000 });
   sharedCaches.push(cache);
   return { manager, cache };
+}
+
+function pendingRead(rows: any[] = []) {
+  let settle!: { resolve: () => void; reject: (e: Error) => void };
+  const manager = {
+    schema: { primaryKey: "id" },
+    async read() {
+      await new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
+      return rows;
+    },
+  } as any;
+  return { manager, resolve: () => settle.resolve(), reject: (e: Error) => settle.reject(e) };
 }
 
 function failRead(manager: any, message: string) {
@@ -116,18 +130,11 @@ test("a failed initial load lands in error and refresh() retries", async () => {
 });
 
 test("unmounting during the initial load neither throws nor keeps polling", async () => {
-  let release!: () => void;
-  const m = {
-    schema: { primaryKey: "id" },
-    async read() {
-      await new Promise<void>((r) => (release = r));
-      return [{ id: 1 }];
-    },
-  } as any;
-  const hook = sheetHook(m, { interval: 10 });
+  const pending = pendingRead([{ id: 1 }]);
+  const hook = sheetHook(pending.manager, { interval: 10 });
   const cache = hook.current.cache;
   hook.unmount();
-  release();
+  pending.resolve();
   await act(async () => {});
   assert.equal(cache.running, false);
   assert.equal(cache.size, 0);
@@ -215,21 +222,14 @@ test("getServerSnapshot is deterministic and uses initialData for SSR", async ()
 test("RegExp filters serialize by source+flags, so changing the pattern rebuilds the store", async () => {
   const m = fakeManager([{ id: 1, name: "Ada" }]);
   let pattern = /a/i;
-  const results: UseSheetResult[] = [];
-  function Probe() {
-    results.push(useSheet(m, { key: "id", interval: 60_000, filters: { name: pattern } }));
-    return null;
-  }
-  const root = createRoot(document.createElement("div"));
-  act(() => root.render(React.createElement(Probe)));
-  const firstCache = results.at(-1)!.cache;
+  const hook = renderHook<UseSheetResult>(() => useSheet(m, { key: "id", interval: 60_000, filters: { name: pattern } }));
+  const firstCache = hook.current.cache;
   pattern = /a/i;
-  act(() => root.render(React.createElement(Probe)));
-  assert.equal(results.at(-1)!.cache, firstCache);
+  hook.rerender();
+  assert.equal(hook.current.cache, firstCache);
   pattern = /z/;
-  act(() => root.render(React.createElement(Probe)));
-  assert.notEqual(results.at(-1)!.cache, firstCache);
-  act(() => root.unmount());
+  hook.rerender();
+  assert.notEqual(hook.current.cache, firstCache);
 });
 
 test("a shared cache recovers polling after a failed initial load via refresh()", async () => {
@@ -249,16 +249,9 @@ test("a shared cache recovers polling after a failed initial load via refresh()"
 });
 
 test("StrictMode ignores a stale initial-load rejection and still surfaces the real error", async () => {
-  let rejectRead!: (e: Error) => void;
-  const m = {
-    schema: { primaryKey: "id" },
-    async read() {
-      await new Promise<void>((_, reject) => (rejectRead = reject));
-      return [];
-    },
-  } as any;
-  const hook = sheetHook(m, {}, strict);
-  rejectRead(new Error("late failure"));
+  const pending = pendingRead();
+  const hook = sheetHook(pending.manager, {}, strict);
+  pending.reject(new Error("late failure"));
   await flush();
   assert.match(String(hook.current.error), /late failure/);
   assert.equal(hook.current.loading, false);

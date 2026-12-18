@@ -64,8 +64,7 @@ test("fromCell boolean accepts true/false, 1/0 and yes/no case-insensitively", (
   for (const v of ["false", "FALSE", "0", "no", "NO"]) assert.equal(fromCell(v, "boolean"), false, v);
 });
 
-test("valuesEqual compares plain objects independent of key order", async () => {
-  const { valuesEqual } = await import("../src/coerce.ts");
+test("valuesEqual compares plain objects independent of key order", () => {
   assert.equal(valuesEqual({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 }), true);
   assert.equal(valuesEqual({ a: [1, 2] }, { a: [2, 1] }), false);
   assert.equal(valuesEqual({ a: 1 }, { a: 1, b: 2 }), false);

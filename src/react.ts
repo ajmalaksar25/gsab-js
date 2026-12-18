@@ -49,24 +49,25 @@ function serializeForDeps(v: unknown): string {
   return JSON.stringify(v) ?? "undefined";
 }
 
+type StoreConfig<TRow extends Row> = Pick<UseSheetOptions<TRow>, "interval" | "key" | "filters" | "initialData"> & {
+  enabled: boolean;
+};
+
 function makeStore<TRow extends Row>(
   source: SheetManager<TRow, any> | SheetCache<TRow>,
-  opts: UseSheetOptions<TRow>,
+  { interval, key, filters, initialData, enabled }: StoreConfig<TRow>,
 ): Store<TRow> {
   const owned = !(source instanceof SheetCache);
-  const cache = (owned ? createCache(source as SheetManager<TRow, any>, opts) : source) as SheetCache<TRow>;
-  const hasInitial = opts.initialData !== undefined;
-  const enabled = opts.enabled !== false;
-  let state: State<TRow> = !enabled
-    ? { rows: cache.loaded ? cache.all() : (opts.initialData ?? []), loading: false, error: undefined }
-    : cache.loaded
-      ? { rows: cache.all(), loading: false, error: undefined }
-      : hasInitial
-        ? { rows: opts.initialData!, loading: false, error: undefined }
-        : { rows: cache.all(), loading: true, error: undefined };
+  const cache = owned ? createCache(source, { interval, key, filters }) : source;
+  const hasInitial = initialData !== undefined;
+  let state: State<TRow> = {
+    rows: cache.loaded ? cache.all() : (initialData ?? []),
+    loading: enabled && !cache.loaded && !hasInitial,
+    error: undefined,
+  };
   // A fixed object — useSyncExternalStore's server snapshot must be deterministic.
   const serverSnapshot: State<TRow> = {
-    rows: opts.initialData ?? ([] as TRow[]),
+    rows: initialData ?? [],
     loading: enabled && !hasInitial,
     error: undefined,
   };
@@ -92,7 +93,7 @@ function makeStore<TRow extends Row>(
       cache.on("error", (error) => set({ error })),
     );
     if (cache.loaded) set({ rows: cache.all(), loading: false });
-    if (owned || (!cache.running && !cache.loaded)) {
+    if (owned || cache.needsStart) {
       cache.start().then(
         () => {
           if (generation === attachGeneration && state.loading) {
@@ -128,7 +129,7 @@ function makeStore<TRow extends Row>(
       if (!enabled) return;
       const generation = attachGeneration;
       try {
-        if (!cache.running && !cache.loaded) await cache.start();
+        if (cache.needsStart) await cache.start();
         else await cache.refresh();
         if (generation === attachGeneration) {
           set({ rows: cache.all(), loading: false, error: undefined });
@@ -145,11 +146,11 @@ export function useSheet<T extends Row = Row>(
   source: SheetManager<T, any> | SheetCache<T>,
   opts: UseSheetOptions<T> = {},
 ): UseSheetResult<T> {
-  const { interval, key, enabled = true } = opts;
-  const filtersKey = serializeForDeps(opts.filters ?? null);
-  const initialDataKey = serializeForDeps(opts.initialData ?? null);
+  const { interval, key, filters, initialData, enabled = true } = opts;
+  const filtersKey = serializeForDeps(filters ?? null);
+  const initialDataKey = serializeForDeps(initialData ?? null);
   const store = useMemo(
-    () => makeStore(source, opts),
+    () => makeStore(source, { interval, key, filters, initialData, enabled: enabled !== false }),
     [source, interval, key, enabled, filtersKey, initialDataKey],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
