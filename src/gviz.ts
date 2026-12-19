@@ -60,8 +60,6 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
   return (table.rows || []).map((r: { c?: ({ v?: unknown } | null)[] }) => {
     const row: Row = {};
     cols.forEach((col, i) => {
-      // A SELECT * over a grid with blank trailing columns yields header-less columns;
-      // drop them on the read path (they have no header label).
       if (dropUnlabeled && !col.labeled) return;
       row[col.label] = r.c?.[i]?.v ?? null;
     });

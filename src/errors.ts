@@ -1,5 +1,3 @@
-/** GSAB error hierarchy — every error subclasses GSABError, with a plain-language,
- *  actionable message (for people and LLM agents alike). Mirrors the Python package. */
 export class GSABError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);

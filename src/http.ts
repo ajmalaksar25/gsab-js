@@ -21,7 +21,6 @@ export interface RetryFetchOptions {
   errorDetail?: (text: string, resp: Response) => string;
 }
 
-/** True for Google's transient quota 403s rather than real permission failures. */
 export function isRateLimitError(text: string): boolean {
   const low = text.toLowerCase();
   return low.includes("ratelimitexceeded") || low.includes("userratelimitexceeded");

@@ -7,8 +7,7 @@ import { normalizeSchema } from "./schema";
 import type { InferInsert, InferRow, Schema, SchemaDef } from "./schema";
 import type { InferStandardInput, InferStandardOutput, StandardSchemaV1 } from "./standard-schema";
 
-/** Supplies a Google OAuth access token, or null for an unauthenticated public read.
- *  Browser (GIS) and Node (loopback) auth both implement this single interface. */
+/** Supplies a Google OAuth access token, or null for an unauthenticated public read. */
 export interface Credentials {
   getToken(): Promise<string | null>;
   /** Drop any cached access token so the next getToken() refreshes it. Optional for

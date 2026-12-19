@@ -57,24 +57,24 @@ async function compileTimeApiTypes() {
   void [id, name, age, active];
 
   await db.read({ id: { $in: [1, 2], $ne: 3 } });
-  // @ts-expect-error schema-typed filters reject unknown fields
+  // @ts-expect-error
   await db.read({ emial: "ada@example.com" });
-  // @ts-expect-error schema-typed operators reject the wrong value type
+  // @ts-expect-error
   await db.read({ id: { $gt: "1" } });
 
   await db.insert({ id: 1, name: "Ada" });
   await db.insert({ id: 1, name: "Ada", age: null, meta: { nested: true } });
-  // @ts-expect-error id must be a number
+  // @ts-expect-error
   await db.insert({ id: "1", name: "Ada" });
-  // @ts-expect-error required name cannot be omitted
+  // @ts-expect-error
   await db.insert({ id: 1 });
 
   await db.update({ id: 1 }, { plan: "pro", age: 36 });
-  // @ts-expect-error update data is schema-typed too
+  // @ts-expect-error
   await db.update({ id: 1 }, { plan: 3 });
 
   await db.upsert({ id: 1, name: "Ada" });
-  // @ts-expect-error upsert requires the same typed insert shape
+  // @ts-expect-error
   await db.upsert({ id: "1", name: "Ada" });
 
   for await (const change of db.watch()) {
@@ -116,10 +116,10 @@ async function compileTimeStandardSchemaTypes() {
   const rows = await validated.read();
   const upper: string = rows[0].upper;
   void upper;
-  // @ts-expect-error the parsed output replaces the unvalidated row shape
+  // @ts-expect-error
   rows[0].plan;
   await validated.insert({ id: 1, name: "Ada" });
-  // @ts-expect-error standard-schema input still rejects a wrong id type
+  // @ts-expect-error
   await validated.insert({ id: "1", name: "Ada" });
 
   const helper = withValidator(connect("1abcDEF-_xyz").sheet(users), userValidator);
@@ -152,7 +152,7 @@ test("plain Schema and schemaless sheet() remain Row-compatible", async () => {
 test("InferInsert marks required key/name required but defaulted/optional fields omittable", () => {
   const valid: UsersInsert = { id: 1, name: "Ada" };
   assert.equal(valid.id, 1);
-  // @ts-expect-error missing required name is invalid
+  // @ts-expect-error
   const invalid: UsersInsert = { id: 1 };
   void invalid;
 });
@@ -167,7 +167,7 @@ test("sheet<TRow>() remains available as an explicit typing escape hatch", () =>
     const rows = await manual.read();
     const id: number = rows[0].id;
     await manual.insert({ id: 1, name: "Ada" });
-    // @ts-expect-error explicit row typing rejects wrong insert fields
+    // @ts-expect-error
     await manual.insert({ id: "1", name: "Ada" });
     return id;
   }
