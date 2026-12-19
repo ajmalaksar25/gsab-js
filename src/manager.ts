@@ -81,7 +81,7 @@ export interface WatchOptions<TRow extends Row = Row> {
 }
 
 export interface ReadOptions<TRow extends Row = Row> {
-  /** Abort the underlying gviz read (used by watch()). */
+  /** Abort the underlying gviz read. */
   signal?: AbortSignal;
   /** Maximum rows to return after filtering/sorting/offset. `0` returns [] without a network read. */
   limit?: number;
@@ -134,7 +134,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this.validator = options.validator ?? options.validate;
   }
 
-  /** Set/replace the Standard Schema validator and return this manager (used by withValidator()). */
+  /** Set/replace the Standard Schema validator and return this manager. */
   setValidator(validator: StandardSchemaV1<any, any>): this {
     this.validator = validator;
     return this;
