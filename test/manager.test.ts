@@ -12,6 +12,7 @@ import {
   cellBatches,
   gvizPayload,
   hasCellWrite,
+  makeSchema,
   richSchema,
   sheetFor,
   userSchema,
@@ -286,5 +287,18 @@ test("watch ends cleanly when abort interrupts the underlying fetch", async () =
     await new Promise((r) => setImmediate(r));
     controller.abort();
     assert.equal((await first).done, true);
+  });
+});
+
+test("inserts without unique fields read only the header row and follow the sheet's column order", async () => {
+  const manager = sheetFor(makeSchema({ name: { type: "string" }, plan: { type: "string" } }));
+  await withSheets({ grid: [["plan", "name"], ["free", "Bob"]] }, async (calls) => {
+    await manager.insert({ name: "Ada", plan: "pro" });
+    assert.ok(calls.some((c) => c.method === "GET" && c.url.includes(encodeURIComponent("'users'!1:1"))));
+    assert.deepEqual(appendCalls(calls)[0]!.body.values, [["pro", "Ada"]]);
+  });
+  const schemaless = connect({ spreadsheetId: SID, auth: { getToken: async () => "TOK" } }).sheet();
+  await withSheets({ grid: [] }, async () => {
+    await assert.rejects(() => schemaless.insert({ a: 1 }), ValidationError);
   });
 });

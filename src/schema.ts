@@ -61,13 +61,7 @@ type IsRequiredField<F> = F extends { primaryKey: true }
 
 type IsDefaultedField<F> = F extends { default: unknown } ? true : false;
 
-type IsRequiredInsertField<F> = IsDefaultedField<F> extends true
-  ? false
-  : F extends { primaryKey: true }
-    ? true
-    : F extends { required: true }
-      ? true
-      : false;
+type IsRequiredInsertField<F> = IsDefaultedField<F> extends true ? false : IsRequiredField<F>;
 
 type InsertValue<F> = IsRequiredField<F> extends true ? ValueOf<F> : ValueOf<F> | null;
 

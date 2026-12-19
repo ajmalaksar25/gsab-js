@@ -1,4 +1,4 @@
-import { coerceRows, coerceValue, recordToRow, rowToRecord, toCell } from "./coerce";
+import { coerceRows, coerceValue, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
 import { NotFoundError, ValidationError } from "./errors";
 import { runGvizQuery } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
@@ -19,9 +19,9 @@ import {
   assertUniqueFinalStates,
   assertUniqueInsertValues,
   blankRow,
-  canonicalIdentity,
   chunks,
   colLetter,
+  diffRows,
   isRecord,
   matchesFilters,
   normalizeProjection,
@@ -362,15 +362,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
           yield { added: [...current.values()], updated: [], removed: [] };
         }
       } else {
-        const added: TRow[] = [];
-        const updated: TRow[] = [];
-        const removed: TRow[] = [];
-        for (const [k, r] of current) {
-          if (!previous.has(k)) added.push(r);
-          else if (JSON.stringify(r) !== JSON.stringify(previous.get(k))) updated.push(r);
-        }
-        for (const [k, r] of previous) if (!current.has(k)) removed.push(r);
-        if (added.length || updated.length || removed.length) yield { added, updated, removed };
+        const { added, updated, removed } = diffRows(previous, current);
+        if (added.length || updated.length || removed.length) yield { added, updated: updated.map(([r]) => r), removed };
       }
       previous = current;
       first = false;
@@ -599,14 +592,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);
       }
       if (this.schema) validateRecord(this.schema, record, true);
-      deduped.set(canonicalIdentity(coerceValue(keyValue, keyType)), record);
+      deduped.set(stableStringify(coerceValue(keyValue, keyType)), record);
     }
 
     const token = await this.connection.getToken();
     const grid = await this._grid(token);
     const rowsByKey = new Map<string, GridRow<TRow>[]>();
     for (const row of grid.rows) {
-      const id = canonicalIdentity(row.record[key]);
+      const id = stableStringify(row.record[key]);
       const list = rowsByKey.get(id) ?? [];
       list.push(row);
       rowsByKey.set(id, list);
@@ -688,15 +681,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       await driveApi(token, `/files/${id}?supportsAllDrives=true`, this._api({ method: "DELETE" }));
       this.policy.emit({ op: "delete_sheet", sheet_id: id });
     } catch (e) {
-      const text = (e as Error).message.toLowerCase();
-      const fallback =
-        text.includes("accessnotconfigured") ||
-        text.includes("has not been used") ||
-        text.includes("insufficient") ||
-        text.includes("scope") ||
-        text.includes("access denied") ||
-        text.includes("permission");
-      if (!fallback) throw e;
+      if (!/accessnotconfigured|has not been used|insufficient|scope|access denied|permission/i.test((e as Error).message)) throw e;
       const lastColumn = this.schema ? this._lastSchemaColumn : "ZZ";
       await sheetsApi(token, this._valuesUrl(this._range(`A2:${lastColumn}`), ":clear"), this._api({ method: "POST", body: {} }));
       this.policy.emit({ op: "delete_sheet", sheet_id: id, fallback: "clear" });

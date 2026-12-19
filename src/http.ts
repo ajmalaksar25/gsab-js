@@ -1,14 +1,10 @@
 import { AuthError, ConnectionError, errorForStatus, RETRYABLE_STATUSES } from "./errors";
 import { backoffDelay, drainBody, requestSignal, retryAfterMs, sleep } from "./util";
-
-export interface TokenRefresher {
-  invalidate?(): void;
-  getToken(): Promise<string | null>;
-}
+import type { Credentials } from "./connection";
 
 export interface RetryFetchOptions {
   token?: string | null;
-  auth?: TokenRefresher;
+  auth?: Credentials;
   method?: string;
   headers?: Record<string, string>;
   body?: BodyInit;
@@ -19,12 +15,6 @@ export interface RetryFetchOptions {
   idempotent?: boolean;
   networkError?: (cause: unknown) => string;
   errorDetail?: (text: string, resp: Response) => string;
-}
-
-/** True for Google's transient quota 403s rather than real permission failures. */
-export function isRateLimitError(text: string): boolean {
-  const low = text.toLowerCase();
-  return low.includes("ratelimitexceeded") || low.includes("userratelimitexceeded");
 }
 
 export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}): Promise<Response> {
@@ -78,7 +68,7 @@ async function fetchWithBackoff(url: string, opts: RetryFetchOptions, token?: st
       continue;
     }
     const text = await resp.text();
-    if (canRetry && resp.status === 403 && isRateLimitError(text)) {
+    if (canRetry && resp.status === 403 && /ratelimitexceeded/i.test(text)) {
       await sleep(retryAfterMs(resp) ?? backoffDelay(baseDelay, attempt), signal);
       continue;
     }

@@ -1,35 +1,12 @@
 import { ValidationError } from "./errors";
+import { assertNonNegativeInteger } from "./rows";
 import { FieldType } from "./schema";
+import { validYmd } from "./validate";
 import type { Row, SheetManager } from "./manager";
 
-export type QueryOperator =
-  | "="
-  | "!="
-  | "<"
-  | "<="
-  | ">"
-  | ">="
-  | "contains"
-  | "starts_with"
-  | "ends_with"
-  | "in"
-  | "is_null"
-  | "is_not_null";
+const OPERATORS = ["=", "!=", "<", "<=", ">", ">=", "contains", "starts_with", "ends_with", "in", "is_null", "is_not_null"] as const;
 
-const OPERATORS = new Set<QueryOperator>([
-  "=",
-  "!=",
-  "<",
-  "<=",
-  ">",
-  ">=",
-  "contains",
-  "starts_with",
-  "ends_with",
-  "in",
-  "is_null",
-  "is_not_null",
-]);
+export type QueryOperator = (typeof OPERATORS)[number];
 
 function quoteString(value: string): string {
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
@@ -71,16 +48,6 @@ const TEXT_OPERATORS: Partial<Record<QueryOperator, string>> = {
   ends_with: "ends with",
 };
 
-function nonNegativeInteger(n: number, what: string): number {
-  if (!Number.isInteger(n) || n < 0) throw new ValidationError(`Query ${what} must be a non-negative integer.`);
-  return n;
-}
-
-function validDateParts(y: number, m: number, d: number): boolean {
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
 function isoString(value: Date): string {
   if (Number.isNaN(value.getTime())) throw new ValidationError("Invalid Date value in query.");
   return value.toISOString();
@@ -94,7 +61,7 @@ function dateOnly(value: unknown): string {
   if (value instanceof Date) return isoString(value).slice(0, 10);
   const text = String(value);
   const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match || !validDateParts(Number(match[1]), Number(match[2]), Number(match[3]))) {
+  if (!match || !validYmd(Number(match[1]), Number(match[2]), Number(match[3]))) {
     throw new ValidationError(`Invalid date literal ${JSON.stringify(text)} — expected YYYY-MM-DD.`);
   }
   return text;
@@ -111,7 +78,7 @@ function dateTime(value: unknown): string {
   }
   const [, y, mo, d, h, mi, sec = "00"] = match;
   if (
-    !validDateParts(Number(y), Number(mo), Number(d)) ||
+    !validYmd(Number(y), Number(mo), Number(d)) ||
     Number(h) >= 24 ||
     Number(mi) >= 60 ||
     Number(sec) >= 60
@@ -144,7 +111,7 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   /** Add one ANDed condition. `is_null` and `is_not_null` take no value. */
   where(field: keyof TRow & string, op: QueryOperator, value?: unknown): this {
-    if (!OPERATORS.has(op)) throw new ValidationError(`Unknown query operator: ${op}.`);
+    if (!OPERATORS.includes(op)) throw new ValidationError(`Unknown query operator: ${op}.`);
     const column = this.manager.column(field);
     if (op === "is_null" || op === "is_not_null") {
       if (value !== undefined && value !== null) {
@@ -178,13 +145,15 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   /** Limit rows returned. Must be a non-negative integer. */
   limit(n: number): this {
-    this.rowLimit = nonNegativeInteger(n, "limit");
+    assertNonNegativeInteger(n, "Query limit");
+    this.rowLimit = n;
     return this;
   }
 
   /** Skip rows before returning results. Must be a non-negative integer. */
   offset(n: number): this {
-    this.rowOffset = nonNegativeInteger(n, "offset");
+    assertNonNegativeInteger(n, "Query offset");
+    this.rowOffset = n;
     return this;
   }
 

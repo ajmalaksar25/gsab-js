@@ -91,7 +91,7 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function stableStringify(v: unknown): string {
+export function stableStringify(v: unknown): string {
   if (isPlainObject(v)) {
     return `{${Object.keys(v)
       .sort()

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ValidationError } from "../src/errors.ts";
-import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, makeSchema, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, gvizPayload, makeSchema, peopleSchema, sheetFor, userSchema, withSheets } from "./helpers.ts";
 
 const db = () => sheetFor(peopleSchema());
 
@@ -59,4 +59,42 @@ test("get requires a primary key or an explicit valid key", async () => {
   const manager = sheetFor(makeSchema({ name: { type: "string" } }));
   await assert.rejects(() => manager.get("Ada"), ValidationError);
   await assert.rejects(() => manager.get("Ada", { key: "missing" }), ValidationError);
+});
+
+test("watch yields the initial rows, then added/updated/removed keyed on the primary key", async () => {
+  const headers = ["id", "name", "plan"];
+  const polls = [
+    [[1, "Ada", "free"], [2, "Bob", "free"]],
+    [[1, "Ada", "free"], [2, "Bob", "free"]],
+    [[1, "Ada", "pro"], [3, "Linus", "free"]],
+  ];
+  let poll = 0;
+  const route = (u: string) =>
+    u.includes("/gviz/tq") ? new Response(gvizPayload(headers, polls[Math.min(poll++, polls.length - 1)]!)) : undefined;
+  await withSheets({ route }, async () => {
+    const changes = [];
+    for await (const change of sheetFor(userSchema()).watch({ interval: 0 })) {
+      changes.push(change);
+      if (changes.length === 2) break;
+    }
+    assert.deepEqual(changes, [
+      { added: [{ id: 1, name: "Ada", plan: "free" }, { id: 2, name: "Bob", plan: "free" }], updated: [], removed: [] },
+      {
+        added: [{ id: 3, name: "Linus", plan: "free" }],
+        updated: [{ id: 1, name: "Ada", plan: "pro" }],
+        removed: [{ id: 2, name: "Bob", plan: "free" }],
+      },
+    ]);
+  });
+});
+
+test("aborting watch ends the generator during its sleep", async () => {
+  await withSheets({ gvizRows: [[1, "Ada", "free"]] }, async () => {
+    const controller = new AbortController();
+    const changes = sheetFor(userSchema()).watch({ interval: 60_000, signal: controller.signal });
+    assert.equal((await changes.next()).done, false);
+    const next = changes.next();
+    controller.abort();
+    assert.deepEqual(await next, { done: true, value: undefined });
+  });
 });

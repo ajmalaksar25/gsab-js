@@ -1,3 +1,4 @@
+import { diffRows } from "./rows";
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -60,10 +61,6 @@ export class SheetCache<TRow extends Row = Row> {
     this.key = opts.key ?? manager.schema?.primaryKey ?? undefined;
   }
 
-  private _k(row: TRow): unknown {
-    return this.key ? row[this.key] : JSON.stringify(row);
-  }
-
   private _commit(next: Map<unknown, TRow>): void {
     this.snapshot = next;
     this._loaded = true;
@@ -71,7 +68,7 @@ export class SheetCache<TRow extends Row = Row> {
   }
 
   private _index(rows: TRow[]): Map<unknown, TRow> {
-    return new Map(rows.map((r) => [this._k(r), r]));
+    return new Map(rows.map((r) => [this.key ? r[this.key] : JSON.stringify(r), r]));
   }
 
   /** Subscribe to insert/update/delete/change/ready/sync/error events. */
@@ -85,12 +82,8 @@ export class SheetCache<TRow extends Row = Row> {
     list.push(handler);
     this.listeners.set(event, list);
     return () => {
-      const current = this.listeners.get(event) ?? [];
-      const idx = current.indexOf(handler);
-      if (idx === -1) return;
-      const next = current.slice();
-      next.splice(idx, 1);
-      this.listeners.set(event, next);
+      const idx = list.indexOf(handler);
+      if (idx !== -1) list.splice(idx, 1);
     };
   }
 
@@ -140,27 +133,13 @@ export class SheetCache<TRow extends Row = Row> {
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
     const next = this._index(rows);
-    const added: TRow[] = [];
-    const updated: [TRow, TRow | undefined][] = [];
-    const removed: TRow[] = [];
-    for (const [k, row] of next) {
-      const prev = this.snapshot.get(k);
-      if (prev === undefined) added.push(row);
-      else if (JSON.stringify(row) !== JSON.stringify(prev)) updated.push([row, prev]);
-    }
-    for (const [k, row] of this.snapshot) {
-      if (!next.has(k)) removed.push(row);
-    }
+    const { added, updated, removed } = diffRows(this.snapshot, next);
     this._commit(next);
     for (const row of added) this._emit("insert", row);
     for (const [row, prev] of updated) this._emit("update", row, prev);
     for (const row of removed) this._emit("delete", row);
     if (added.length || updated.length || removed.length) {
-      this._emit("change", {
-        added,
-        updated: updated.map(([row]) => row),
-        removed,
-      });
+      this._emit("change", { added, updated: updated.map(([row]) => row), removed });
     }
     this._emit("sync", this.all());
   }

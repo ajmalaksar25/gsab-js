@@ -3,8 +3,6 @@ import type { Credentials } from "./connection";
 import type { Row } from "./manager";
 import { fetchWithRetry } from "./http";
 
-const GVIZ = (id: string) => `https://docs.google.com/spreadsheets/d/${id}/gviz/tq`;
-
 interface GvizMeta {
   redirected?: boolean;
   url?: string;
@@ -69,11 +67,9 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
   });
 }
 
-export function buildGvizUrl(id: string, sql: string, sheet?: string, headers = 1): string {
-  const enc = encodeURIComponent;
-  let qs = `tq=${enc(sql)}&tqx=out:json&headers=${headers}`;
-  if (sheet) qs += `&sheet=${enc(sheet)}`;
-  return `${GVIZ(id)}?${qs}`;
+export function buildGvizUrl(id: string, sql: string, sheet?: string): string {
+  const qs = `tq=${encodeURIComponent(sql)}&tqx=out:json&headers=1${sheet ? `&sheet=${encodeURIComponent(sheet)}` : ""}`;
+  return `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?${qs}`;
 }
 
 export interface GvizOptions {

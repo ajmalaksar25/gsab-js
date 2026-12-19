@@ -38,7 +38,7 @@ function isJsonValue(v: unknown, seen = new Set<object>()): boolean {
   return ok;
 }
 
-function validYmd(y: number, m: number, d: number): boolean {
+export function validYmd(y: number, m: number, d: number): boolean {
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }

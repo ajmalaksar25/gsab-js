@@ -64,3 +64,14 @@ test("QueryBuilder runs through manager.query and returns rows", async () => {
     assert.ok(db().select("id") instanceof QueryBuilder);
   });
 });
+
+test("Date values become gviz date and datetime literals; invalid Dates are rejected", () => {
+  const when = new Date("2024-01-02T03:04:05Z");
+  assert.equal(
+    db().select().where("born", "=", new Date("2024-02-29T00:00:00Z")).where("seenAt", "<", when).toSql(),
+    "SELECT * WHERE E = date '2024-02-29' AND F < datetime '2024-01-02 03:04:05'",
+  );
+  assert.equal(formatGvizLiteral(when), "datetime '2024-01-02 03:04:05'");
+  assert.throws(() => db().select().where("born", "=", new Date("nope")), ValidationError);
+  assert.throws(() => db().select().where("seenAt", "=", new Date("nope")), ValidationError);
+});

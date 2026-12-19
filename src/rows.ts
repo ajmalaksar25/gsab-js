@@ -39,17 +39,12 @@ const OPERATORS: Record<string, (a: any, t: any) => boolean> = {
   },
 };
 
-function isOperatorMap(cond: unknown): boolean {
-  if (!cond || typeof cond !== "object" || Array.isArray(cond) || cond instanceof Date) return false;
-  const keys = Object.keys(cond);
-  return keys.length > 0 && keys.every((k) => k.startsWith("$"));
-}
-
 export function matchesFilters(record: Row, filters: object, schema?: Schema): boolean {
   for (const [field, cond] of Object.entries(filters)) {
     const type = schema?.fields[field]?.type;
     const actual = record[field];
-    if (isOperatorMap(cond)) {
+    const keys = isRecord(cond) && !(cond instanceof Date) ? Object.keys(cond) : [];
+    if (keys.length && keys.every((k) => k.startsWith("$"))) {
       for (const [op, target] of Object.entries(cond as Record<string, unknown>)) {
         const fn = OPERATORS[op];
         if (!fn) throw new ValidationError(`Unknown filter operator: ${op}.`);
@@ -73,6 +68,18 @@ export function rowKey(record: Row, key: string | undefined, schema?: Schema): u
   return JSON.stringify(schema ? schema.fieldNames.map((n) => record[n]) : record);
 }
 
+export function diffRows<T>(prev: Map<unknown, T>, next: Map<unknown, T>): { added: T[]; updated: [T, T][]; removed: T[] } {
+  const added: T[] = [];
+  const updated: [T, T][] = [];
+  for (const [k, row] of next) {
+    const old = prev.get(k);
+    if (old === undefined) added.push(row);
+    else if (JSON.stringify(row) !== JSON.stringify(old)) updated.push([row, old]);
+  }
+  const removed = [...prev].flatMap(([k, row]) => (next.has(k) ? [] : [row]));
+  return { added, updated, removed };
+}
+
 export function blankRow(cells: unknown[] | undefined): boolean {
   return !cells?.length || cells.every((c) => c === null || c === undefined || c === "");
 }
@@ -87,19 +94,6 @@ export const WRITE_CHUNK_SIZE = 500;
 
 export function isRecord(value: unknown): value is Row {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-export function canonicalIdentity(value: unknown): string {
-  if (value instanceof Date) return `date:${value.getTime()}`;
-  if (Array.isArray(value)) return `array:[${value.map(canonicalIdentity).join(",")}]`;
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `object:{${Object.keys(record)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonicalIdentity(record[k])}`)
-      .join(",")}}`;
-  }
-  return `${typeof value}:${JSON.stringify(value) ?? "undefined"}`;
 }
 
 export function assertNonNegativeInteger(value: number | undefined, name: string): void {

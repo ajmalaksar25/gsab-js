@@ -11,8 +11,6 @@ function env(name: string): string | undefined {
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
-  const g = globalThis as Record<string, any>;
-  if (typeof g.Buffer !== "undefined") return g.Buffer.from(bytes).toString("base64url");
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -21,22 +19,11 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64ToBytes(base64: string): Uint8Array {
-  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-  const g = globalThis as Record<string, any>;
-  if (typeof g.Buffer !== "undefined") return new Uint8Array(g.Buffer.from(padded, "base64"));
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
+  return Uint8Array.from(atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4)), (c) => c.charCodeAt(0));
 }
 
 function jsonToBase64Url(value: unknown): string {
   return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(value)));
-}
-
-function base64UrlToJson(value: string): any {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  return JSON.parse(new TextDecoder().decode(base64ToBytes(base64)));
 }
 
 export function packCredentials(c: PackedCredentials): string {
@@ -47,7 +34,7 @@ type PackedCredentials = { client_id: string; client_secret: string; refresh_tok
 
 function unpackCredentials(blob: string): PackedCredentials {
   try {
-    const c = base64UrlToJson(blob.trim());
+    const c = JSON.parse(new TextDecoder().decode(base64ToBytes(blob.trim().replace(/-/g, "+").replace(/_/g, "/"))));
     if (c.client_id && c.client_secret && c.refresh_token) return c;
   } catch {}
   throw new AuthError(
