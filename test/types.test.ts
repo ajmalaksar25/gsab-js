@@ -57,6 +57,19 @@ async function compileTimeApiTypes() {
   void [id, name, age, active];
 
   await db.read({ id: { $in: [1, 2], $ne: 3 } });
+  await db.read({ $or: [{ age: { $gte: 30 } }, { $or: [{ plan: "pro" }, { active: null as any }] }], name: "Ada" });
+  await db.count({ $or: [] });
+  await db.delete({ $or: [{ id: 1 }, { id: 2 }] });
+  await db.update({ $or: [{ name: { $contains: "a" } }] }, { plan: "pro" });
+  createCache(db, { filters: { $or: [{ plan: "pro" }] } });
+  // @ts-expect-error nested filters reject unknown fields
+  await db.read({ $or: [{ emial: "ada@example.com" }] });
+  // @ts-expect-error nested operators reject the wrong value type
+  await db.delete({ $or: [{ $or: [{ id: { $gt: "1" } }] }] });
+  // @ts-expect-error nested values are typed
+  await db.read({ $or: [{ plan: 3 }] });
+  // @ts-expect-error $or takes a list
+  await db.read({ $or: { plan: "pro" } });
   // @ts-expect-error schema-typed filters reject unknown fields
   await db.read({ emial: "ada@example.com" });
   // @ts-expect-error schema-typed operators reject the wrong value type

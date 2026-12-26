@@ -22,6 +22,7 @@ const db = connect("<sheet url or id>").sheet();          // "anyone with link" 
 const rows = await db.read();                              // all rows, keyed by header
 const pro  = await db.read({ plan: "pro" });               // client-side filter
 const older = await db.read({ age: { $gte: 30 } });        // $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$contains/$regex
+const some = await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true }); // (a OR b) AND active
 const top  = await db.query("SELECT A, D ORDER BY D DESC LIMIT 10"); // server-side gviz SQL
 for await (const c of db.watch({ interval: 2000 })) { /* { added, updated, removed } */ }
 ```

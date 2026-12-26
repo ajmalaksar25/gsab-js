@@ -43,6 +43,18 @@ for await (const change of db.watch({ interval: 2000 })) {
 Filter operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$contains`,
 and `$regex`.
 
+Fields in one filter are ANDed. For OR, give `$or` a list of filters; it can sit beside other
+fields and can nest:
+
+```js
+// (plan is "pro" OR age is 30 or more) AND active
+await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true });
+```
+
+`$or` works wherever a filter object does (`read`, `findOne`, `count`, `update`, `delete`,
+`watch`, caches and hooks), and is applied in your process, not by Google. `{ $or: [] }` matches
+no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
+
 ## Typed schemas with `defineSchema`
 
 `defineSchema()` is a small runtime schema plus end-to-end TypeScript inference. Passing it

@@ -22,7 +22,9 @@ import {
   canonicalIdentity,
   chunks,
   colLetter,
+  filterFields,
   isRecord,
+  matchesEveryRow,
   matchesFilters,
   normalizeProjection,
   normalizeSort,
@@ -51,9 +53,13 @@ export type FilterOperators<T = unknown> = {
 
 type TypedFilters<TRow extends Row> = {
   [K in keyof TRow]?: TRow[K] | FilterOperators<TRow[K]>;
+} & {
+  /** At least one of these must match, as well as the fields beside it. `[]` matches nothing. */
+  $or?: readonly TypedFilters<TRow>[];
 };
 
-/** Client-side read/update/delete filters. Schemaless managers keep the original open
+/** Client-side read/update/delete filters: every field must match, and `$or` takes a list of
+ *  filters of which one must. Schemaless managers keep the original open
  *  `Record<string, unknown>` shape; a defineSchema()-typed manager restricts keys and
  *  operator values to the inferred row shape. */
 export type Filters<TRow extends Row = Row> = string extends keyof TRow
@@ -225,10 +231,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     };
   }
 
-  private _assertKnownFields(record: object, what: string): void {
+  private _assertKnownFields(fields: string[], what: string): void {
     const { schema } = this;
     if (!schema) return;
-    const unknown = Object.keys(record).filter((f) => !Object.hasOwn(schema.fields, f));
+    const unknown = fields.filter((f) => !Object.hasOwn(schema.fields, f));
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
@@ -242,7 +248,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private _assertHasFilters(filters: Filters<TRow> | undefined, op: "update" | "delete"): void {
-    if (!filters || Object.keys(filters).length === 0) {
+    if (!filters || matchesEveryRow(filters)) {
       throw new ValidationError(`${op}() needs at least one filter — an empty filter would ${op} every row.`);
     }
   }
@@ -547,8 +553,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._assertHasFilters(filters, "update");
     this._ensureWritable("update");
     this._assertRecord(updates, "update() updates");
-    this._assertKnownFields(filters, "update() filter");
-    this._assertKnownFields(updates, "update()");
+    this._assertKnownFields(filterFields(filters), "update() filter");
+    this._assertKnownFields(Object.keys(updates), "update()");
     if (this.schema) validateRecord(this.schema, updates, true);
     const grid = await this._grid();
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
@@ -570,7 +576,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._assertHasFilters(filters, "delete");
     this._ensureWritable("delete");
     this.policy.ensureDestructiveOk("delete", opts.confirm);
-    this._assertKnownFields(filters, "delete() filter");
+    this._assertKnownFields(filterFields(filters), "delete() filter");
     const grid = await this._grid();
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
@@ -619,7 +625,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       this._assertRecord(record, `${opLabel} record ${i + 1}`);
-      this._assertKnownFields(record, opLabel);
+      this._assertKnownFields(Object.keys(record), opLabel);
       const keyValue = record[key];
       if (keyValue == null || keyValue === "") {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);

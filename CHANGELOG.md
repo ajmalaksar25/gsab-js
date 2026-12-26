@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### `$or` in filters
+
+- **`$or`** — `{ $or: [a, b], status: "open" }` means (a OR b) AND status is open, in `read`, `findOne`, `count`, `update`, `delete`, `watch`, caches and hooks, typed by the schema. Branches nest, and `{ $or: [] }` matches no rows. Before, `$or` was read as a field name: reads matched nothing, and `update()`/`delete()` rejected it as unknown.
+- **Empty branches** — `update()` and `delete()` refuse a `$or` that matches every row (such as `{ $or: [{}] }`), as they refuse `{}`.
+
 Fixes for writes and filters that reported success but lost or missed data. Most of them change
 what a call returns.
 
