@@ -5,7 +5,6 @@ import { driveApi, sheetsApi } from "./rest";
 import type { ApiOptions } from "./rest";
 import { sleep } from "./util";
 import { applyDefaults, validateRecord } from "./validate";
-import { FieldType } from "./schema";
 import type { SheetConnection } from "./connection";
 import type { Schema } from "./schema";
 import { AccessPolicy, normalizeAccessPolicy } from "./policy";
@@ -110,6 +109,14 @@ const FIRST_DATA_ROW = 2;
 
 type CellWrite = { range: string; values: WrittenCell[][] };
 
+interface Grid<TRow extends Row> {
+  /** The live header row; empty when row 1 is. */
+  headers: string[];
+  rows: GridRow<TRow>[];
+  /** Columns in use by the header or any data row that was read. */
+  width: number;
+}
+
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
  *  (create / insert / update / delete / upsert / share via the Sheets + Drive REST API). */
 export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
@@ -119,6 +126,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   policy: AccessPolicy;
   private _createdIds: Set<string> = new Set();
   private _gidCache = new Map<string, number>();
+  /** Title of the spreadsheet's first tab, the one a schemaless read uses. Set before each write. */
+  private _firstTab?: string;
   private validator?: StandardSchemaV1<any, any>;
 
   constructor(
@@ -158,15 +167,17 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private get _tab(): string {
-    return this.schema?.name ?? "Sheet1";
+    return this.schema?.name ?? this._firstTab ?? "Sheet1";
   }
 
   private get _gidKey(): string {
     return `${this._id}::${this._tab}`;
   }
 
-  private get _lastSchemaColumn(): string {
-    return colLetter(Math.max(0, (this.schema?.fieldNames.length ?? 0) - 1));
+  /** Properties for a new tab. Sheets defaults to 26 columns, too few for a schema beyond Z. */
+  private get _newTab(): object {
+    const columnCount = Math.max(26, (this.schema?.fieldNames.length ?? 0) + 2);
+    return { title: this._tab, gridProperties: { columnCount } };
   }
 
   private _range(cells?: string): string {
@@ -382,33 +393,43 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
   }
 
-  private async _headers(): Promise<string[]> {
-    const res = await this._sheets(this._valuesUrl(this._range("1:1")));
-    const row: unknown[] = res.values?.[0] ?? [];
-    if (row.length) return row.map(String);
-    if (this.schema) return this.schema.fieldNames;
-    throw new ValidationError(`Sheet '${this._tab}' has no header row and no schema was provided.`);
-  }
-
-  private async _grid(): Promise<{ headers: string[]; rows: GridRow<TRow>[] }> {
+  /** Read the tab with its live header row, or only that row when `range` is "1:1". */
+  private async _grid(range?: "1:1"): Promise<Grid<TRow>> {
+    if (!this.schema) this._firstTab = (await this._tabs())[0]?.title;
     const res = await this._sheets(
-      this._valuesUrl(this._range(), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
+      this._valuesUrl(this._range(range), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
     );
     const values: unknown[][] = res.values || [];
-    const headers = values[0]?.map(String) ?? this.schema?.fieldNames ?? [];
+    const headers = blankRow(values[0]) ? [] : values[0].map(String);
+    const names = headers.length ? headers : (this.schema?.fieldNames ?? []);
     const rows: GridRow<TRow>[] = [];
     values.slice(1).forEach((cells, i) => {
       if (blankRow(cells)) return;
-      rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, headers, this.schema) as TRow });
+      rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, names, this.schema) as TRow });
     });
-    return { headers, rows };
+    return { headers, rows, width: values.reduce((w, cells) => Math.max(w, cells.length), 0) };
+  }
+
+  /** Return the live headers, first adding any schema field (or, without a schema, any written
+   *  field) they lack: from A1 on a tab with no header, else to the right of everything in use. */
+  private async _headersFor(grid: Grid<TRow>, records: Iterable<Row>): Promise<string[]> {
+    const fields = this.schema?.fieldNames ?? [...records].flatMap((r) => Object.keys(r));
+    const missing = [...new Set(fields)].filter((f) => !grid.headers.includes(f));
+    if (!missing.length) return grid.headers;
+    // Measure the whole tab: a data column without a header is in use too, and insert() may have
+    // read only row 1.
+    const start = grid.headers.length ? (await this._grid()).width : 0;
+    await this._writeHeaders(start, missing);
+    return [...grid.headers, ...Array(start - grid.headers.length).fill(""), ...missing];
+  }
+
+  private async _tabs(): Promise<{ sheetId?: number; title?: string }[]> {
+    const meta = await this._sheets(`/${this._id}?fields=sheets.properties(sheetId,title)`);
+    return (meta.sheets || []).map((s: { properties?: object }) => s.properties ?? {});
   }
 
   private async _lookupTab(): Promise<{ gid?: number; titles: string[] }> {
-    const meta = await this._sheets(`/${this._id}?fields=sheets.properties(sheetId,title)`);
-    const tabs: { sheetId?: number; title?: string }[] = (meta.sheets || []).map(
-      (s: { properties?: object }) => s.properties ?? {},
-    );
+    const tabs = await this._tabs();
     const gid = tabs.find((t) => t.title === this._tab)?.sheetId;
     if (gid === undefined) this._gidCache.delete(this._gidKey);
     else this._gidCache.set(this._gidKey, gid);
@@ -442,38 +463,41 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
   }
 
+  private async _writeUpdates(headers: string[], updatesByRow: ReadonlyMap<number, Row>): Promise<void> {
+    await this._batchWrite([...updatesByRow].flatMap(([row, fields]) => this._cellWrites(headers, row, fields)));
+  }
+
   private _cellWrites(headers: string[], rowIndex: number, fields: Row): CellWrite[] {
     return headers.flatMap((field, column) =>
       Object.hasOwn(fields, field)
         ? [{
             range: this._range(`${colLetter(column)}${rowIndex}`),
-            values: [[toCell(fields[field], this.schema?.fields[field]?.type ?? FieldType.STRING)]],
+            values: [[toCell(fields[field], this.schema?.fields[field]?.type)]],
           }]
         : [],
     );
   }
 
-  private async _writeSchemaHeaders(): Promise<void> {
-    if (!this.schema) return;
-    await this._sheets(
-      this._valuesUrl(this._range(`A1:${this._lastSchemaColumn}1`), "?valueInputOption=RAW"),
-      { method: "PUT", body: { values: [this.schema.fieldNames] } },
-    );
+  private async _writeHeaders(start = 0, names = this.schema?.fieldNames): Promise<void> {
+    if (!names?.length) return;
+    const range = this._range(`${colLetter(start)}1:${colLetter(start + names.length - 1)}1`);
+    await this._sheets(this._valuesUrl(range, "?valueInputOption=RAW"), { method: "PUT", body: { values: [names] } });
   }
 
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
     this.policy.ensureWritable("create_sheet");
+    this._firstTab = undefined;
     const res = await this._sheets("", {
       method: "POST",
-      body: { properties: { title }, sheets: [{ properties: { title: this._tab } }] },
+      body: { properties: { title }, sheets: [{ properties: this._newTab }] },
     });
     this.connection.spreadsheetId = res.spreadsheetId;
     this._createdIds.add(res.spreadsheetId);
     this._gidCache.clear();
     const createdTabId = res.sheets?.[0]?.properties?.sheetId;
     if (createdTabId !== undefined) this._gidCache.set(this._gidKey, createdTabId);
-    await this._writeSchemaHeaders();
+    await this._writeHeaders();
     this.policy.emit({ op: "create_sheet", sheet_id: res.spreadsheetId, title });
     return res.spreadsheetId;
   }
@@ -493,14 +517,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       this._assertRecord(input, `bulkInsert() record ${i + 1}`);
       prepared.push(await this._prepareInsert(input, `insert record ${i + 1}`));
     }
-    let headers: string[];
-    if (this.schema?.uniqueFields.length) {
-      const grid = await this._grid();
-      headers = grid.headers;
-      assertUniqueInsertValues(grid.rows.map((x) => x.record), prepared, this.schema);
-    } else {
-      headers = await this._headers();
-    }
+    const unique = Boolean(this.schema?.uniqueFields.length);
+    const grid = await this._grid(unique ? undefined : "1:1");
+    assertUniqueInsertValues(grid.rows.map((x) => x.record), prepared, this.schema);
+    const headers = await this._headersFor(grid, prepared);
     await this._append(prepared.map((r) => recordToRow(r, headers, this.schema)));
     this.policy.emit({ op: "insert", sheet_id: this._id, count: prepared.length });
     return prepared.length;
@@ -519,16 +539,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
 
-    const writes: CellWrite[] = [];
     const updatesByRow = new Map<number, Row>();
     for (let i = 0; i < matches.length; i++) {
       const { rowIndex, record } = matches[i];
-      const changes = await this._validatedPatch(record, updates, `update row ${i + 1}`);
-      updatesByRow.set(rowIndex, changes);
-      writes.push(...this._cellWrites(grid.headers, rowIndex, changes));
+      updatesByRow.set(rowIndex, await this._validatedPatch(record, updates, `update row ${i + 1}`));
     }
     assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, operation: "update" });
-    if (writes.length) await this._batchWrite(writes);
+    await this._writeUpdates(await this._headersFor(grid, updatesByRow.values()), updatesByRow);
     this.policy.emit({ op: "update", sheet_id: this._id, count: matches.length });
     return matches.length;
   }
@@ -606,15 +623,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
 
     const updatesByRow = new Map<number, Row>();
-    const updateData: CellWrite[] = [];
     const toAppend: TInsert[] = [];
     for (const [id, record] of deduped) {
       const allMatches = rowsByKey.get(id) ?? [];
       const matches = firstMatchOnly ? allMatches.slice(0, 1) : allMatches;
       for (const { rowIndex, record: existing } of matches) {
-        const changes = await this._validatedPatch(existing, record, `bulkUpsert update row ${rowIndex}`);
-        updatesByRow.set(rowIndex, changes);
-        updateData.push(...this._cellWrites(grid.headers, rowIndex, changes));
+        updatesByRow.set(rowIndex, await this._validatedPatch(existing, record, `bulkUpsert update row ${rowIndex}`));
       }
       if (!matches.length) toAppend.push(await this._prepareInsert(record, "bulkUpsert insert record"));
     }
@@ -622,21 +636,19 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, inserts: toAppend, operation: "upsert" });
     // Apply addressed cell updates BEFORE row-inserting appends so a sheet with blank spacer
     // rows never shifts pending update coordinates.
-    if (updateData.length) await this._batchWrite(updateData);
-    if (toAppend.length) await this._append(toAppend.map((r) => recordToRow(r, grid.headers, this.schema)));
+    const headers = await this._headersFor(grid, [...updatesByRow.values(), ...toAppend]);
+    await this._writeUpdates(headers, updatesByRow);
+    await this._append(toAppend.map((r) => recordToRow(r, headers, this.schema)));
     const result = { inserted: toAppend.length, updated: updatesByRow.size };
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;
   }
 
   private async _addTab(): Promise<number> {
-    const columnCount = Math.max(26, (this.schema?.fieldNames.length ?? 0) + 2);
-    const res = await this._batchUpdate([
-      { addSheet: { properties: { title: this._tab, gridProperties: { columnCount } } } },
-    ]);
+    const res = await this._batchUpdate([{ addSheet: { properties: this._newTab } }]);
     let gid: number | undefined = res.replies?.[0]?.addSheet?.properties?.sheetId;
     if (gid !== undefined) this._gidCache.set(this._gidKey, gid);
-    await this._writeSchemaHeaders();
+    await this._writeHeaders();
     gid ??= await this._liveSheetGid();
     this.policy.emit({ op: "create_tab", sheet_id: this._id, tab: this._tab, tab_id: gid });
     return gid;
@@ -649,11 +661,16 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return this._addTab();
   }
 
-  /** Add this manager's tab only when it is absent; returns the numeric tab sheetId either way. */
+  /** Add this manager's tab when it is absent, or write its header when row 1 is empty; returns
+   *  the numeric tab sheetId either way. */
   async ensureTab(): Promise<number> {
     this._ensureWritable("create_tab");
-    const existing = this._gidCache.get(this._gidKey) ?? (await this._lookupTab()).gid;
-    return existing ?? this._addTab();
+    const cached = this._gidCache.get(this._gidKey);
+    if (cached !== undefined) return cached;
+    const { gid } = await this._lookupTab();
+    if (gid === undefined) return this._addTab();
+    if (!(await this._grid("1:1")).headers.length) await this._writeHeaders();
+    return gid;
   }
 
   /** Rename the spreadsheet title (not the tab name). */
@@ -687,7 +704,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         text.includes("access denied") ||
         text.includes("permission");
       if (!fallback) throw e;
-      const lastColumn = this.schema ? this._lastSchemaColumn : "ZZ";
+      const lastColumn = colLetter(Math.max((await this._grid()).width, this.schema?.fieldNames.length ?? 1) - 1);
       await this._sheets(this._valuesUrl(this._range(`A2:${lastColumn}`), ":clear"), { method: "POST", body: {} });
       this.policy.emit({ op: "delete_sheet", sheet_id: id, fallback: "clear" });
     }
