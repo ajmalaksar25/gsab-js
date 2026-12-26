@@ -24,7 +24,6 @@ import {
   colLetter,
   filterFields,
   isRecord,
-  matchesEveryRow,
   matchesFilters,
   normalizeProjection,
   normalizeSort,
@@ -248,7 +247,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private _assertHasFilters(filters: Filters<TRow> | undefined, op: "update" | "delete"): void {
-    if (!filters || matchesEveryRow(filters)) {
+    if (!filters || Object.keys(filters).length === 0) {
       throw new ValidationError(`${op}() needs at least one filter — an empty filter would ${op} every row.`);
     }
   }

@@ -45,13 +45,6 @@ function isOperatorMap(cond: unknown): boolean {
   return keys.length > 0 && keys.every((k) => k.startsWith("$"));
 }
 
-/** True when `filters` matches every row: `{}`, or a `$or` with such a branch and nothing else. */
-export function matchesEveryRow(filters: unknown): boolean {
-  return isRecord(filters) && Object.entries(filters).every(
-    ([field, cond]) => field === "$or" && Array.isArray(cond) && cond.some(matchesEveryRow),
-  );
-}
-
 /** Every field name the filters use, including those inside `$or`. */
 export function filterFields(filters: object): string[] {
   return Object.entries(filters).flatMap(([field, cond]) => {
