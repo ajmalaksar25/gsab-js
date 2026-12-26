@@ -1,4 +1,4 @@
-import { coerceValue, fromCell, valuesEqual } from "./coerce";
+import { coerceValue, valuesEqual } from "./coerce";
 import { DuplicateKeyError, ValidationError } from "./errors";
 import type { Schema } from "./schema";
 
@@ -32,7 +32,7 @@ const OPERATORS: Record<string, (a: any, t: any) => boolean> = {
     if (a == null || t == null) return false;
     try {
       const re = t instanceof RegExp ? t : new RegExp(String(t));
-      return re.test(String(a));
+      return String(a).search(re) !== -1; // unlike test(), ignores a /g pattern's lastIndex
     } catch (e) {
       throw new ValidationError(`Invalid $regex pattern ${JSON.stringify(String(t))}.`, { cause: e });
     }
@@ -178,7 +178,7 @@ export function projectRows(rows: Row[], projection: readonly string[]): Row[] {
 
 function canonicalUniqueValue(schema: Schema, field: string, value: unknown): string | null {
   if (value == null || value === "") return null;
-  return JSON.stringify(fromCell(value, schema.fields[field].type));
+  return JSON.stringify(coerceValue(value, schema.fields[field].type));
 }
 
 export function assertUniqueInsertValues(existing: readonly Row[], incoming: readonly Row[], schema?: Schema): void {

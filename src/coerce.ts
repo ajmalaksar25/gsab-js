@@ -4,13 +4,18 @@ import type { FieldTypeName, Schema } from "./schema";
 const TRUTHY = new Set(["true", "1", "yes"]);
 export const BOOLEAN_WORDS: ReadonlySet<string> = new Set([...TRUTHY, "false", "0", "no"]);
 
-function isTruthyWord(value: unknown): boolean {
-  return TRUTHY.has(String(value).trim().toLowerCase());
+const word = (value: unknown): string => String(value).trim().toLowerCase();
+
+function isoText(value: unknown): string {
+  return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : String(value);
 }
 
-export function toCell(value: unknown, type: FieldTypeName): string | number | boolean {
+/** Encode one value for a cell. Without a type (no schema) numbers and booleans stay as they are. */
+export function toCell(value: unknown, type?: FieldTypeName): string | number | boolean {
   if (value === null || value === undefined) return "";
   switch (type) {
+    case undefined:
+      return typeof value === "number" || typeof value === "boolean" ? value : String(value);
     case FieldType.INTEGER:
       return Math.trunc(Number(value));
     case FieldType.FLOAT:
@@ -18,32 +23,28 @@ export function toCell(value: unknown, type: FieldTypeName): string | number | b
     case FieldType.BOOLEAN:
       if (typeof value === "boolean") return value;
       if (typeof value === "number") return value !== 0;
-      return isTruthyWord(value);
+      return TRUTHY.has(word(value));
     case FieldType.JSON:
       return JSON.stringify(value);
-    case FieldType.DATE: {
-      if (value instanceof Date) return value.toISOString().slice(0, 10);
-      const s = String(value);
-      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-      const d = new Date(s);
-      return Number.isNaN(d.getTime()) ? s : d.toISOString().slice(0, 10);
-    }
+    case FieldType.DATE:
+      return isoText(value).replace(/^(\d{4}-\d{2}-\d{2}).*/, "$1");
     case FieldType.DATETIME:
-      return value instanceof Date ? value.toISOString() : String(value);
+      return isoText(value);
     default:
       return String(value);
   }
 }
 
-export function fromCell(value: unknown, type: FieldTypeName): unknown {
+export function fromCell(value: unknown, type?: FieldTypeName): unknown {
   if (value === null || value === undefined || value === "") return null;
   switch (type) {
+    case undefined:
+      return value;
     case FieldType.INTEGER:
-      return Math.trunc(Number(value));
     case FieldType.FLOAT:
       return Number(value);
     case FieldType.BOOLEAN:
-      return typeof value === "boolean" ? value : isTruthyWord(value);
+      return typeof value === "boolean" ? value : TRUTHY.has(word(value));
     case FieldType.JSON:
       if (typeof value !== "string") return value;
       try {
@@ -56,16 +57,12 @@ export function fromCell(value: unknown, type: FieldTypeName): unknown {
   }
 }
 
-function fieldType(schema: Schema | undefined, name: string): FieldTypeName {
-  return schema?.fields[name]?.type ?? FieldType.STRING;
-}
-
 export function recordToRow(
   record: Record<string, unknown>,
   headers: string[],
   schema?: Schema,
 ): (string | number | boolean)[] {
-  return headers.map((h) => toCell(record[h], fieldType(schema, h)));
+  return headers.map((h) => toCell(record[h], schema?.fields[h]?.type));
 }
 
 export function rowToRecord(
@@ -75,14 +72,23 @@ export function rowToRecord(
 ): Record<string, unknown> {
   const record: Record<string, unknown> = {};
   headers.forEach((h, i) => {
-    record[h] = fromCell(cells[i], fieldType(schema, h));
+    record[h] = fromCell(cells[i], schema?.fields[h]?.type);
   });
   return record;
 }
 
+function convertible(value: unknown, type: FieldTypeName): boolean {
+  if (value === "") return true; // reads as null
+  if (type === FieldType.BOOLEAN) return BOOLEAN_WORDS.has(word(value));
+  if (type !== FieldType.INTEGER && type !== FieldType.FLOAT) return true;
+  return typeof value === "number" || (typeof value === "string" && value.trim() !== "");
+}
+
+/** Bring a filter or key value to the form a stored cell of this type decodes to. A value that
+ *  can't be converted is returned as it is, and so equals no cell. */
 export function coerceValue(value: unknown, type: FieldTypeName | undefined): unknown {
-  if (value === null || value === undefined) return value;
-  return type ? fromCell(value, type) : value;
+  if (value === null || value === undefined || !type || !convertible(value, type)) return value;
+  return value instanceof Date ? toCell(value, type) : fromCell(value, type);
 }
 
 export function isPlainObject(v: unknown): v is Record<string, unknown> {
