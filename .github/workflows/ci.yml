@@ -6,6 +6,11 @@ on:
   pull_request:
   schedule:
     - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency: # a new push stops the checks of the one before it
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -13,13 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        node-version: [18, 20, 22]
+        # macOS runners can take 25 minutes to start: weekly and by hand, never on a pull request
+        os: ${{ fromJSON(contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        node-version: [22]
         include:
-          - os: windows-latest
-            node-version: 22
-          - os: macos-latest
-            node-version: 22
+          - os: ubuntu-latest
+            node-version: 18
+          - os: ubuntu-latest
+            node-version: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
