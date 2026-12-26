@@ -23,6 +23,7 @@ import {
   chunks,
   colLetter,
   filterFields,
+  hasCondition,
   isRecord,
   matchesFilters,
   normalizeProjection,
@@ -247,8 +248,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private _assertHasFilters(filters: Filters<TRow> | undefined, op: "update" | "delete"): void {
-    if (!filters || Object.keys(filters).length === 0) {
-      throw new ValidationError(`${op}() needs at least one filter — an empty filter would ${op} every row.`);
+    if (!filters || !hasCondition(filters)) {
+      throw new ValidationError(
+        `${op}() needs a filter with a condition — this one would ${op} every row. ` +
+          "Leave out blank conditions, or use { <key>: { $ne: null } } to mean every row.",
+      );
     }
   }
 

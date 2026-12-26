@@ -145,3 +145,17 @@ test("a field missing from the schema is refused inside $or too, before any requ
     assert.equal(calls.length, 0);
   });
 });
+
+test("update() and delete() need a condition; a blank $or branch is not one", async () => {
+  await withSheets(MOCK(), async (calls) => {
+    for (const filters of [undefined, {}, [], { $or: [{}] }, { $or: [{ id: 1 }, {}] }, { $or: [{ $or: [{}] }] }] as any[]) {
+      await assert.rejects(() => db().delete(filters), /would delete every row/, JSON.stringify(filters));
+      await assert.rejects(() => db().update(filters, { status: "x" }), /would update every row/);
+    }
+    assert.equal(calls.length, 0);
+    assert.equal((await db().read({ $or: [{}] })).length, ROWS.length); // reading is unchanged
+    assert.equal(await db().delete({ $or: [{}], id: 1 }), 1);
+    assert.equal(await db().delete({ $or: [] }), 0);
+    assert.equal(await db().delete({ id: { $ne: null } }), ROWS.length); // every row, on purpose
+  });
+});
