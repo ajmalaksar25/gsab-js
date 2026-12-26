@@ -4,14 +4,22 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node-version: [18, 20, 22]
+        include:
+          - os: windows-latest
+            node-version: 22
+          - os: macos-latest
+            node-version: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,3 +30,35 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm test
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18 # no require(esm), so a broken CommonJS build can't pass
+          cache: npm
+      - run: npm ci
+      - name: Install the packed package and import every export
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
+          npm init -y
+          npm install "$RUNNER_TEMP"/gsab-js-*.tgz react
+          cat > check.mjs <<'EOF'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+
+          const require = createRequire(import.meta.url);
+          const { name, exports } = require("gsab-js/package.json");
+          for (const path of Object.keys(exports)) {
+            if (path === "./package.json") continue;
+            const id = name + path.slice(1);
+            const names = Object.keys(await import(id)).sort();
+            assert.ok(names.length, `${id} exports nothing`);
+            assert.deepEqual(Object.keys(require(id)).sort(), names, `${id}: ESM and CommonJS differ`);
+            console.log(id, names.join(" "));
+          }
+          EOF
+          node check.mjs
