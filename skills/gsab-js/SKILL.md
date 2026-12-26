@@ -43,7 +43,7 @@ await db.update({ id: { $gt: 0 } }, { plan: "pro" });
 ```
 
 Plain object schemas, `new Schema(...)`, and schemaless `.sheet()` remain valid; untyped rows
-are `Record<string, unknown>`. `InferRow<typeof users>` and `InferInsert<typeof users>` are
+are `Record<string, unknown>`, live in the first tab, and keep numbers/booleans. `InferRow<typeof users>` and `InferInsert<typeof users>` are
 exported when a manual annotation is unavoidable.
 
 ## Authed CRUD (Node local dev)
@@ -79,7 +79,7 @@ await db.get(1);                            // primary-key lookup, null when abs
 await db.get("ada@x", { key: "email" });
 await db.findOne({ plan: "pro" });
 await db.count({ active: true });
-db.column("email");                         // A..Z, AA.. for a schema field
+db.column("email");                         // A..Z, AA.. for a schema field, in schema order
 
 const rows = await db.select("id", "name")
   .where("age", ">=", 30)
@@ -91,16 +91,19 @@ const sql = db.select("id").where("plan", "=", "pro").toSql();
 ```
 
 `select()` is the safe way to build server-side gviz SQL: field names become column letters
-and literals are typed/escaped. Operators: `= != < <= > >= contains starts_with ends_with in
+and literals are typed/quoted. Operators: `= != < <= > >= contains starts_with ends_with in
 is_null is_not_null`. Unknown fields/operators, empty `in`, objects, NaN and Infinity throw
-`ValidationError` before any SQL reaches Google.
+`ValidationError` before any SQL reaches Google; so does text with both `'` and `"` (gviz can't
+quote it: filter with `read()`). `run()` uses the live column letters (one extra lookup);
+`toSql()` uses schema order. Dates compare as stored ISO text; for native Sheets dates use
+`db.query()` with `date '2026-01-31'`.
 
 ## bulkUpsert + tab/spreadsheet lifecycle
 
 ```js
 const counts = await db.bulkUpsert(records);       // { inserted, updated }; last key write wins
 await db.addTab();                                 // add this schema tab + header row
-await db.ensureTab();                              // reuse existing tab or add it
+await db.ensureTab();                              // add tab if missing, header if row 1 is empty
 await db.renameSheet("Production DB");             // spreadsheet title, not tab title
 await db.deleteSheet({ confirm: true });           // deletes the WHOLE spreadsheet, then unbinds
 ```
@@ -201,6 +204,7 @@ cache.on("insert", (row) => {}); cache.on("update", (row, prev) => {});
 cache.on("delete", (row) => {}); cache.on("change", (set) => {});    // batched diff
 cache.on("sync", (rows) => {}); cache.on("error", (e) => {});        // every poll / poll failed
 await cache.start(); cache.all(); cache.get(1); cache.stop();
+await cache.refresh();                                               // read now, e.g. after a write
 ```
 
 ```jsx
@@ -225,6 +229,8 @@ const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   diffing key on it.
 - Credentials are cached until 60s before expiry; concurrent refreshes are single-flight.
   gsab-js invalidates and refreshes once after a 401 for idempotent requests.
+- Writes follow the live header row, so columns may be moved. A schema field without a column
+  gets one on the right; an empty tab gets the header row first.
 - `update()`/`upsert()` write per-cell: concurrent edits to different fields of a row are
   safe; a same-cell edit is last-write-wins (Sheets has no transactions or conditional writes).
 - Physical row indices are not stable identity. Concurrent row inserts above rows, concurrent

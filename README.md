@@ -73,7 +73,8 @@ await db.update({ id: 1 }, { plan: "pro" });
 ```
 
 Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet()` still
-returns `Record<string, unknown>` rows. For manual type plumbing, `InferRow<typeof users>`
+returns `Record<string, unknown>` rows, writes to the first tab, and keeps numbers and
+booleans as they are. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
 
 ## Standard Schema validation (Zod / Valibot / ArkType)
@@ -126,6 +127,7 @@ cache.on("error",  (err) => {});   // a poll failed (polling continues)
 
 await cache.start();     // resolves once the initial snapshot is loaded ("ready")
 cache.all();             // typed current rows; cache.get(1); cache.size; cache.running
+await cache.refresh();   // read again now, e.g. right after a write
 cache.stop();            // stop polling (the snapshot stays readable)
 ```
 
@@ -171,7 +173,8 @@ const cache = createCache(db, { key: "id" });  // app level (or via context)
 const { rows } = useSheet(cache);              // any number of components
 ```
 
-`useQuery(manager, sql, opts)` polls reactive server-side gviz SQL. Remember that gviz
+`useQuery(manager, sql, opts)` polls reactive server-side gviz SQL, waiting `interval` after
+each answer. Remember that gviz
 columns are referenced by letter (`SELECT A, D ...`), not by header name.
 
 ## Authenticated CRUD
@@ -299,11 +302,11 @@ const byId = await db.get(1);
 const byEmail = await db.get("ada@example.com", { key: "email" });
 const firstPro = await db.findOne({ plan: "pro" });
 const total = await db.count({ active: true });
-const col = db.column("email");   // "G" for the seventh schema field (AA, AB, … after Z)
+const col = db.column("email");   // "G" for the seventh schema field (AA, AB, … after Z), in schema order
 ```
 
 For server-side filtering/sorting, `select()` builds injection-safe gviz SQL. Field names are
-translated to column letters and values are emitted as escaped typed literals — never string-
+translated to column letters and values are emitted as quoted typed literals — never string-
 interpolated raw:
 
 ```js
@@ -324,7 +327,12 @@ console.log(db.select("id").where("plan", "=", "pro").toSql());
 Operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `starts_with`, `ends_with`, `in`,
 `is_null`, and `is_not_null`. Strings, finite numbers, booleans, `null`, dates, and datetimes
 are supported; unsupported or non-finite values throw `ValidationError` instead of reaching
-the query string.
+the query string, and so does text containing both `'` and `"`, which gviz cannot quote.
+
+`run()` first looks up the tab's live header, so it also works when columns were moved or
+added; `toSql()` and `column()` use schema order. Dates compare as the ISO text gsab stores
+(`"2026-01-31"`). For a column of native Sheets dates, use `db.query()` with a gviz
+`date '2026-01-31'` literal.
 
 ## Bulk upsert and spreadsheet lifecycle
 
@@ -345,7 +353,7 @@ Multi-tab and lifecycle helpers operate on the bound spreadsheet:
 
 ```js
 await db.addTab();          // add this schema's tab and write its header row
-await db.ensureTab();       // reuse the tab when present, otherwise add it
+await db.ensureTab();       // add the tab if missing, and its header row if row 1 is empty
 await db.renameSheet("Production DB"); // rename the spreadsheet title (not the tab)
 await db.deleteSheet({ confirm: true }); // DELETE THE WHOLE SPREADSHEET, then unbind
 ```
@@ -410,6 +418,9 @@ saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately no
 
 ## Sheets API behavior and concurrency notes
 
+- Writes go to the column whose live header matches the field, so columns can be reordered or
+  added by hand. A schema field with no column yet gets one to the right of the existing data,
+  and an empty tab gets the schema's header row first.
 - `update()` and the update branch of `upsert()` write only the **changed cells**, so two
   clients editing *different fields of the same row* don't clobber each other. A true
   same-cell edit is last-write-wins.
