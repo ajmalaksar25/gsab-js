@@ -13,7 +13,6 @@ export interface ApiOptions {
   retries?: number;
   baseDelay?: number;
   timeout?: number;
-  auth?: Credentials;
 }
 
 function detailFrom(text: string): string {
@@ -29,11 +28,13 @@ function detailFrom(text: string): string {
   }
 }
 
-async function apiFetch(url: string, token: string, opts: ApiOptions = {}): Promise<any> {
+async function apiFetch(auth: Credentials, url: string, opts: ApiOptions = {}): Promise<any> {
   const { method = "GET", body, ...retry } = opts;
   const resp = await fetchWithRetry(url, {
     ...retry,
-    token,
+    auth,
+    // Asked for on every request, so a write uses the token its own earlier read refreshed.
+    token: requireToken(await auth.getToken()),
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -54,10 +55,10 @@ function requireToken(token: string | null): string {
   return token;
 }
 
-export function sheetsApi(token: string | null, path: string, opts: ApiOptions = {}): Promise<any> {
-  return apiFetch(`${SHEETS}${path}`, requireToken(token), opts);
+export function sheetsApi(auth: Credentials, path: string, opts?: ApiOptions): Promise<any> {
+  return apiFetch(auth, `${SHEETS}${path}`, opts);
 }
 
-export function driveApi(token: string | null, path: string, opts: ApiOptions = {}): Promise<any> {
-  return apiFetch(`${DRIVE}${path}`, requireToken(token), opts);
+export function driveApi(auth: Credentials, path: string, opts?: ApiOptions): Promise<any> {
+  return apiFetch(auth, `${DRIVE}${path}`, opts);
 }
