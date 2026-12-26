@@ -48,6 +48,7 @@ export class SheetCache<TRow extends Row = Row> {
   private controller?: AbortController;
   private task?: Promise<void>;
   private inflight?: Promise<void>;
+  private queued?: Promise<void>;
   private startPromise?: Promise<this>;
   private generation = 0;
   private pollFailures = 0;
@@ -130,9 +131,28 @@ export class SheetCache<TRow extends Row = Row> {
     return !this.running && !this._loaded;
   }
 
-  /** Read and diff once, coalescing overlapping refreshes into one read. */
+  /** Read and diff once. A read already in flight may predate the caller's own write, so calls
+   *  made during one share a single follow-up read instead of joining it. */
   refresh(): Promise<void> {
-    return (this.inflight ??= this._refresh().finally(() => (this.inflight = undefined)));
+    if (!this.inflight) return this._track(this._refresh());
+    if (!this.queued) {
+      const generation = this.generation;
+      const queued: Promise<void> = this.inflight
+        .catch(() => {})
+        .then(() => {
+          if (this.queued === queued) this.queued = undefined;
+          if (generation === this.generation) return this._track(this._refresh());
+        });
+      this.queued = queued;
+    }
+    return this.queued;
+  }
+
+  private _track(read: Promise<void>): Promise<void> {
+    const tracked: Promise<void> = read.finally(() => {
+      if (this.inflight === tracked) this.inflight = undefined;
+    });
+    return (this.inflight = tracked);
   }
 
   private async _refresh(): Promise<void> {
@@ -185,17 +205,19 @@ export class SheetCache<TRow extends Row = Row> {
 
   private async _start(controller: AbortController): Promise<this> {
     const superseded = () => controller.signal.aborted || this.controller !== controller;
-    if (this.inflight) await this.inflight.catch(() => {});
+    while (this.queued ?? this.inflight) await (this.queued ?? this.inflight)!.catch(() => {});
     if (superseded()) return this;
-    let rows: TRow[];
+    const load = async () => {
+      const rows = await this.manager.read(this.filters);
+      if (!superseded()) this._commit(this._index(rows));
+    };
     try {
-      rows = await this.manager.read(this.filters);
+      await this._track(load());
     } catch (e) {
       if (this.controller === controller) this.stop();
       throw e;
     }
     if (superseded()) return this;
-    this._commit(this._index(rows));
     this._emit("ready", this.all());
     const task = this._loop(controller.signal).finally(() => {
       if (this.task === task) this.task = undefined;
@@ -217,7 +239,7 @@ export class SheetCache<TRow extends Row = Row> {
       await waitForVisible(signal);
       if (signal.aborted) break;
       try {
-        await this.refresh();
+        await (this.inflight ?? this.refresh());
       } catch (e) {
         if (signal.aborted) break;
         this.pollFailures += 1;
@@ -233,6 +255,8 @@ export class SheetCache<TRow extends Row = Row> {
     this.controller?.abort();
     this.controller = undefined;
     this.startPromise = undefined;
+    this.inflight = undefined;
+    this.queued = undefined;
   }
 }
 

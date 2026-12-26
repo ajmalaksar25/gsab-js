@@ -161,13 +161,43 @@ test("stop during a pending start supersedes it without snapshot rollback or dup
   assert.equal(cache.running, true);
 });
 
-test("overlapping refresh calls share one read", async () => {
+test("refresh calls made during a read share one follow-up read", async () => {
   const { manager, cache } = make([{ id: 1 }]);
   const reads = countReads(manager);
   await cache.start();
   reads.reset();
   await Promise.all([cache.refresh(), cache.refresh(), cache.refresh()]);
-  assert.equal(reads.count, 1);
+  assert.equal(reads.count, 2);
+});
+
+test("refresh after a write sees the write even while an older read is in flight", async () => {
+  let sheet = [{ id: 1, name: "old" }];
+  const pending = deferredManager(() => sheet);
+  const cache = track(createCache(pending.manager, { key: "id", interval: 10_000 }));
+  const poll = cache.refresh();
+  sheet = [{ id: 1, name: "new" }];
+  const refreshed = cache.refresh();
+  pending.releases[0]!();
+  await poll;
+  await new Promise((r) => setImmediate(r));
+  pending.releases[1]?.();
+  await refreshed;
+  assert.equal(pending.reads, 2);
+  assert.deepEqual(cache.get(1), { id: 1, name: "new" });
+});
+
+test("refresh during the initial load reads again after it", async () => {
+  const pending = deferredManager((i) => [{ id: 1, name: ["old", "new"][i] }]);
+  const cache = track(createCache(pending.manager, { key: "id", interval: 10_000 }));
+  const starting = cache.start();
+  await new Promise((r) => setImmediate(r));
+  const refreshed = cache.refresh();
+  pending.releases[0]!();
+  await starting;
+  await new Promise((r) => setImmediate(r));
+  pending.releases[1]!();
+  await refreshed;
+  assert.deepEqual(cache.get(1), { id: 1, name: "new" });
 });
 
 test("loaded flips on the first snapshot and survives stop", async () => {

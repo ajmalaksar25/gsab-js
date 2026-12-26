@@ -176,6 +176,19 @@ test("a never-started shared cache is started by the hook and left running", asy
   assert.equal(cache.running, true);
 });
 
+test("every component on a shared cache sees its first load fail", async () => {
+  const pending = pendingRead();
+  const { cache } = sharedSheet(pending.manager);
+  const hooks = [sheetHook(cache), sheetHook(cache)];
+  await flush();
+  pending.reject(new Error("offline"));
+  await flush();
+  for (const hook of hooks) {
+    assert.equal(hook.current.loading, false);
+    assert.match(String(hook.current.error), /offline/);
+  }
+});
+
 test("a deliberately stopped shared cache shows its rows and is not restarted", async () => {
   const { cache } = sharedSheet([{ id: 1 }]);
   await cache.start();
@@ -313,6 +326,19 @@ test("useQuery polls reactively on its interval and stops on unmount", async () 
   hook.unmount();
   await act(async () => new Promise((r) => setTimeout(r, 15)));
   assert.equal(m.calls, beforeUnmount);
+});
+
+test("useQuery shows the rows of a query slower than its interval", async () => {
+  const manager = {
+    async query() {
+      await new Promise((r) => setTimeout(r, 30));
+      return [{ n: 1 }];
+    },
+  } as any;
+  const hook = queryHook(manager, { interval: 5 });
+  await act(async () => new Promise((r) => setTimeout(r, 80)));
+  assert.equal(hook.current.loading, false);
+  assert.deepEqual(hook.current.rows, [{ n: 1 }]);
 });
 
 test("useQuery surfaces errors, keeps prior rows, and recovers on refresh", async () => {
