@@ -4,16 +4,18 @@ import { test } from "node:test";
 import { APIError, ConnectionError, PermissionDeniedError, QuotaExceededError } from "../src/errors.ts";
 import { sheetsApi } from "../src/rest.ts";
 import { backoffDelay, retryAfterMs } from "../src/util.ts";
-import { authorizations, jsonResponse, onceThen, refreshingAuth, withFetch } from "./helpers.ts";
+import { connect } from "../src/index.ts";
+import { SID, authorizations, jsonResponse, onceThen, refreshingAuth, userSchema, withFetch, withSheets } from "./helpers.ts";
 
+const TOK = { getToken: async () => "TOK" };
 const api = (method = "GET", opts: Record<string, unknown> = {}) =>
-  sheetsApi("TOK", "/x", { method, body: method === "GET" ? undefined : {}, retries: 4, baseDelay: 0, ...opts });
+  sheetsApi(TOK, "/x", { method, body: method === "GET" ? undefined : {}, retries: 4, baseDelay: 0, ...opts });
 
 test("idempotent methods retry transient failures; non-idempotent POSTs do not", async () => {
   await withFetch(
     onceThen(() => jsonResponse({ error: { message: "boom" } }, 500), () => jsonResponse({ ok: true })),
     async (calls) => {
-      assert.deepEqual(await sheetsApi("TOK", "/x", { retries: 2, baseDelay: 0 }), { ok: true });
+      assert.deepEqual(await sheetsApi(TOK, "/x", { retries: 2, baseDelay: 0 }), { ok: true });
       assert.equal(calls.length, 2);
     },
   );
@@ -35,7 +37,7 @@ test("idempotent methods retry transient failures; non-idempotent POSTs do not",
   await withFetch(
     onceThen(() => Promise.reject(new TypeError("offline")), () => jsonResponse({ ok: true })),
     async (calls) => {
-      assert.deepEqual(await sheetsApi("TOK", "/x", { method: "PUT", body: {}, retries: 1, baseDelay: 0 }), { ok: true });
+      assert.deepEqual(await sheetsApi(TOK, "/x", { method: "PUT", body: {}, retries: 1, baseDelay: 0 }), { ok: true });
       assert.equal(calls.length, 2);
     },
   );
@@ -47,7 +49,7 @@ test("Google rate-limit 403 reasons retry; permission 403s do not", async () => 
     () => jsonResponse({ ok: true }),
   );
   await withFetch(limited, async (calls) => {
-    assert.deepEqual(await sheetsApi("TOK", "/x", { retries: 1, baseDelay: 0 }), { ok: true });
+    assert.deepEqual(await sheetsApi(TOK, "/x", { retries: 1, baseDelay: 0 }), { ok: true });
     assert.equal(calls.length, 2);
   });
 
@@ -81,7 +83,7 @@ test("idempotent GET invalidates and refreshes once after a 401", async () => {
   await withFetch(
     onceThen(() => jsonResponse({ error: { message: "expired" } }, 401), () => jsonResponse({ ok: true })),
     async (calls) => {
-      assert.deepEqual(await sheetsApi("STALE", "/x", { auth, retries: 0 }), { ok: true });
+      assert.deepEqual(await sheetsApi(auth, "/x", { retries: 0 }), { ok: true });
       assert.equal(calls.length, 2);
       assert.equal(auth.invalidations, 1);
       assert.deepEqual(authorizations(calls), ["Bearer STALE", "Bearer FRESH"]);
@@ -92,8 +94,21 @@ test("idempotent GET invalidates and refreshes once after a 401", async () => {
 test("non-idempotent POST does not invalidate or retry after a 401", async () => {
   const auth = refreshingAuth();
   await withFetch(() => jsonResponse({ error: { message: "expired" } }, 401), async (calls) => {
-    await assert.rejects(() => sheetsApi("STALE", "/x", { method: "POST", body: {}, auth, retries: 4, baseDelay: 0 }), /Not authenticated/);
+    await assert.rejects(() => sheetsApi(auth, "/x", { method: "POST", body: {}, retries: 4, baseDelay: 0 }), /Not authenticated/);
     assert.equal(calls.length, 1);
     assert.equal(auth.invalidations, 0);
+  });
+});
+
+test("a write uses the token its own earlier read refreshed", async () => {
+  const auth = refreshingAuth();
+  const db = connect({ spreadsheetId: SID, auth }).sheet(userSchema());
+  const stale = (_: string, init: RequestInit) =>
+    (init.headers as Record<string, string>).Authorization === "Bearer STALE"
+      ? jsonResponse({ error: { message: "expired" } }, 401)
+      : undefined;
+  await withSheets({ route: stale }, async (calls) => {
+    await db.insert({ id: 2, name: "Linus" });
+    assert.deepEqual(authorizations(calls), ["Bearer STALE", "Bearer FRESH", "Bearer FRESH"]);
   });
 });

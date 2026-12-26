@@ -1,3 +1,4 @@
+import { coerceRows, toCell } from "./coerce";
 import { ValidationError } from "./errors";
 import { FieldType } from "./schema";
 import type { Row, SheetManager } from "./manager";
@@ -31,8 +32,14 @@ const OPERATORS = new Set<QueryOperator>([
   "is_not_null",
 ]);
 
+/** gviz string literals have no escape character: the value picks the quote that delimits it. */
 function quoteString(value: string): string {
-  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  throw new ValidationError(
+    `A query can't contain text with both ' and " (${value}): Google's query language has no escape ` +
+      "for it. Filter client-side with read() instead.",
+  );
 }
 
 function expandExponent(text: string): string {
@@ -76,57 +83,25 @@ function nonNegativeInteger(n: number, what: string): number {
   return n;
 }
 
-function validDateParts(y: number, m: number, d: number): boolean {
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
-
 function isoString(value: Date): string {
   if (Number.isNaN(value.getTime())) throw new ValidationError("Invalid Date value in query.");
   return value.toISOString();
 }
 
-function isoDateTime(value: Date): string {
+function dateTime(value: Date): string {
   return isoString(value).slice(0, 19).replace("T", " ");
 }
 
-function dateOnly(value: unknown): string {
-  if (value instanceof Date) return isoString(value).slice(0, 10);
-  const text = String(value);
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match || !validDateParts(Number(match[1]), Number(match[2]), Number(match[3]))) {
-    throw new ValidationError(`Invalid date literal ${JSON.stringify(text)} — expected YYYY-MM-DD.`);
-  }
-  return text;
-}
-
-function dateTime(value: unknown): string {
-  if (value instanceof Date) return isoDateTime(value);
-  const text = String(value);
-  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
-  if (!match) {
-    const parsed = new Date(text);
-    if (!Number.isNaN(parsed.getTime())) return isoDateTime(parsed);
-    throw new ValidationError(`Invalid datetime literal ${JSON.stringify(text)} — expected YYYY-MM-DD HH:MM:SS.`);
-  }
-  const [, y, mo, d, h, mi, sec = "00"] = match;
-  if (
-    !validDateParts(Number(y), Number(mo), Number(d)) ||
-    Number(h) >= 24 ||
-    Number(mi) >= 60 ||
-    Number(sec) >= 60
-  ) {
-    throw new ValidationError(`Invalid datetime literal ${JSON.stringify(text)}.`);
-  }
-  return `${y}-${mo}-${d} ${h}:${mi}:${sec}`;
-}
+type ColumnOf = (field: string) => string;
+/** One condition or sort term, rendered once the column letters are known. */
+type Clause = (column: ColumnOf) => string;
 
 /** A chainable gviz query builder bound to one schema-typed sheet. */
 export class QueryBuilder<TRow extends Row = Row> {
   private readonly manager: SheetManager<TRow, any>;
   private readonly fields: string[];
-  private readonly wheres: string[] = [];
-  private readonly orders: string[] = [];
+  private readonly wheres: Clause[] = [];
+  private readonly orders: Clause[] = [];
   private rowLimit?: number;
   private rowOffset?: number;
 
@@ -137,20 +112,20 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   private literal(field: string, value: unknown): string {
     const type = this.manager.schema?.fields[field]?.type;
-    if (type === FieldType.DATE) return `date ${quoteString(dateOnly(value))}`;
-    if (type === FieldType.DATETIME) return `datetime ${quoteString(dateTime(value))}`;
-    return formatGvizLiteral(value);
+    const stored = (type === FieldType.DATE || type === FieldType.DATETIME) && (typeof value === "string" || value instanceof Date);
+    // gsab stores dates as ISO text, so compare as text; a gviz date literal never equals it.
+    return formatGvizLiteral(stored ? String(toCell(value, type)).replace(/^(\S{10}) /, "$1T") : value);
   }
 
   /** Add one ANDed condition. `is_null` and `is_not_null` take no value. */
   where(field: keyof TRow & string, op: QueryOperator, value?: unknown): this {
     if (!OPERATORS.has(op)) throw new ValidationError(`Unknown query operator: ${op}.`);
-    const column = this.manager.column(field);
+    this.manager.column(field);
     if (op === "is_null" || op === "is_not_null") {
       if (value !== undefined && value !== null) {
         throw new ValidationError(`${op} does not take a comparison value.`);
       }
-      this.wheres.push(`${column} is ${op === "is_null" ? "" : "not "}null`);
+      this.wheres.push((column) => `${column(field)} is ${op === "is_null" ? "" : "not "}null`);
       return this;
     }
     if (op === "in") {
@@ -159,20 +134,21 @@ export class QueryBuilder<TRow extends Row = Row> {
         throw new ValidationError(`where('${field}', 'in', value) needs a non-empty array or set.`);
       }
       // gviz has no IN operator; expand to ORed equality comparisons.
-      this.wheres.push(`(${values.map((v) => `${column} = ${this.literal(field, v)}`).join(" OR ")})`);
+      const literals = values.map((v) => this.literal(field, v));
+      this.wheres.push((column) => `(${literals.map((v) => `${column(field)} = ${v}`).join(" OR ")})`);
       return this;
     }
     const textOp = TEXT_OPERATORS[op];
-    this.wheres.push(
-      textOp ? `${column} ${textOp} ${formatGvizLiteral(String(value))}` : `${column} ${op} ${this.literal(field, value)}`,
-    );
+    const literal = textOp ? formatGvizLiteral(String(value)) : this.literal(field, value);
+    this.wheres.push((column) => `${column(field)} ${textOp ?? op} ${literal}`);
     return this;
   }
 
   /** Append a sort term (ascending by default; pass true for descending). */
   orderBy(field: keyof TRow & string, desc = false): this {
     if (typeof desc !== "boolean") throw new ValidationError("Query orderBy desc must be a boolean.");
-    this.orders.push(`${this.manager.column(field)}${desc ? " DESC" : ""}`);
+    this.manager.column(field);
+    this.orders.push((column) => `${column(field)}${desc ? " DESC" : ""}`);
     return this;
   }
 
@@ -188,19 +164,25 @@ export class QueryBuilder<TRow extends Row = Row> {
     return this;
   }
 
-  /** Render the injection-safe gviz SQL. */
+  /** Render the injection-safe gviz SQL, with column letters in schema order. */
   toSql(): string {
-    const columns = this.fields.length ? this.fields.map((f) => this.manager.column(f)).join(", ") : "*";
+    return this.render((field) => this.manager.column(field));
+  }
+
+  private render(column: ColumnOf): string {
+    const columns = this.fields.map(column).join(", ") || "*";
     let sql = `SELECT ${columns}`;
-    if (this.wheres.length) sql += ` WHERE ${this.wheres.join(" AND ")}`;
-    if (this.orders.length) sql += ` ORDER BY ${this.orders.join(", ")}`;
+    if (this.wheres.length) sql += ` WHERE ${this.wheres.map((where) => where(column)).join(" AND ")}`;
+    if (this.orders.length) sql += ` ORDER BY ${this.orders.map((order) => order(column)).join(", ")}`;
     if (this.rowLimit !== undefined) sql += ` LIMIT ${this.rowLimit}`;
     if (this.rowOffset !== undefined) sql += ` OFFSET ${this.rowOffset}`;
     return sql;
   }
 
-  /** Execute the query server-side and parse rows through the manager's validator when one is configured. */
+  /** Execute the query server-side against the live column order, and decode rows like read(). */
   async run(opts: { signal?: AbortSignal } = {}): Promise<TRow[]> {
-    return this.manager._parseReadRows(await this.manager.query(this.toSql(), opts), "query row");
+    const sql = this.render(await this.manager._liveColumns(opts.signal));
+    const rows = coerceRows(await this.manager.query(sql, opts), this.manager.schema);
+    return this.manager._parseReadRows(rows, "query row");
   }
 }

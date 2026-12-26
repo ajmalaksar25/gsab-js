@@ -93,7 +93,7 @@ function makeStore<TRow extends Row>(
       cache.on("error", (error) => set({ error })),
     );
     if (cache.loaded) set({ rows: cache.all(), loading: false });
-    if (owned || cache.needsStart) {
+    if (owned || !cache.loaded) {
       cache.start().then(
         () => {
           if (generation === attachGeneration && state.loading) {
@@ -214,12 +214,18 @@ export function useQuery<TRow extends Row = Row>(
       return;
     }
     setState((prev) => ({ ...prev, loading: true, error: undefined }));
-    void refresh();
-    if (interval <= 0) return;
-    const timer = setInterval(() => void refresh(), interval);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    // Wait for each answer: a query slower than the interval would be superseded every time.
+    const poll = async () => {
+      await refresh();
+      if (!stopped && interval > 0) timer = setTimeout(poll, interval);
+    };
+    void poll();
     return () => {
+      stopped = true;
       request.current += 1;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [manager, sql, interval, enabled, refresh]);
 

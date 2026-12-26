@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Fixes for writes and filters that reported success but lost or missed data. Most of them change
+what a call returns.
+
+### Writes
+
+- **Missing columns** — a field with no column in the live header was silently dropped. Every write now adds the missing schema fields as new headers to the right of the existing data. Fields never go under another header.
+- **Blank tabs** — the first write to an empty tab writes the schema's header row first, so the first record no longer becomes the header. `ensureTab()` writes it too.
+- **Wide schemas** — `createSheet()` makes room for schemas with more than 26 fields, and `deleteSheet()`'s fallback clears every used column.
+- **Schemaless** — writes go to the first tab, which is where reads look, and keep numbers and booleans instead of storing them as text. A new key adds a column.
+- **Tokens** — each Sheets request asks for the current token, so a write no longer reuses one its own earlier read had to refresh.
+
+### Filters and `select()`
+
+- **Dates** — a `Date` in a filter or key matches the cell its own write stored, so `upsert()` updates the row instead of adding a duplicate.
+- **Integers** — `1.5` matches nothing in an integer column instead of matching `1`, and an integer cell holding a fraction reads as that fraction.
+- **Unconvertible values** — a value such as `"maybe"` for a boolean matches nothing instead of `false`.
+- **`$regex`** — a RegExp with the `g` or `y` flag no longer skips rows.
+- **`select()` dates** — compare as the ISO text gsab stores. Native Sheets date cells no longer match; use `db.query()` with a `date '…'` literal for those.
+- **`select()` text** — values with an apostrophe are put in double quotes, because gviz has no backslash escapes. Text with both kinds of quote throws `ValidationError`.
+- **`select().run()`** — looks up the live header first (one extra request), so moved columns work, and decodes dates and JSON like `read()`. A field with no column throws `NotFoundError`.
+
+### Cache and React
+
+- **`cache.refresh()`** — a call made during a read waits for one follow-up read, so refreshing after a write never returns the old row.
+- **`useSheet()`** — every component sharing a cache sees a failed first load; only the first one did.
+- **`useQuery()`** — the interval counts from each answer, so a query slower than its interval shows its rows.
+
+### CI
+
+- Tests also run on Windows and macOS, the packed package is installed and imported as ESM and CommonJS, and everything runs weekly.
+
 ## 0.3.2 — 2026-12-18
 
 Internal cleanup with no behavior changes: leaner core and periphery. All public exports are unchanged.

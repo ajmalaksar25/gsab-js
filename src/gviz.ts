@@ -26,9 +26,13 @@ function htmlError(text: string, meta?: GvizMeta): AuthError | PermissionDeniedE
   );
 }
 
-/** Parse the JSONP-wrapped gviz payload (a leading `google.visualization.Query.setResponse({...})`
- *  wrapper) into row objects keyed by column label. */
-export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: GvizMeta): Row[] {
+interface GvizTable {
+  cols?: { label?: string; id?: string }[];
+  rows?: { c?: ({ v?: unknown } | null)[] }[];
+}
+
+/** Unwrap the JSONP gviz payload (`google.visualization.Query.setResponse({...})`) to its table. */
+function parseGvizTable(text: string, meta?: GvizMeta): GvizTable {
   const html = htmlError(text, meta);
   if (html) throw html;
   const start = text.indexOf("{");
@@ -50,14 +54,14 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
     const msg = err.detailed_message || err.message || "invalid query";
     throw new ValidationError(`Query rejected by Google: ${msg}. Columns are referenced by letter.`);
   }
-  const table = payload.table || {};
-  const cols: { label: string; labeled: boolean }[] = (table.cols || []).map(
-    (c: { label?: string; id?: string }, i: number) => ({
-      label: c.label || c.id || `c${i}`,
-      labeled: Boolean(c.label),
-    }),
-  );
-  return (table.rows || []).map((r: { c?: ({ v?: unknown } | null)[] }) => {
+  return payload.table || {};
+}
+
+/** Parse a gviz payload into row objects keyed by column label. */
+export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: GvizMeta): Row[] {
+  const table = parseGvizTable(text, meta);
+  const cols = (table.cols || []).map((c, i) => ({ label: c.label || c.id || `c${i}`, labeled: Boolean(c.label) }));
+  return (table.rows || []).map((r) => {
     const row: Row = {};
     cols.forEach((col, i) => {
       // A SELECT * over a grid with blank trailing columns yields header-less columns;
@@ -87,7 +91,7 @@ export interface GvizOptions {
   auth?: Credentials;
 }
 
-export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
+async function fetchGviz(id: string, sql: string, opts: GvizOptions): Promise<[text: string, meta: GvizMeta]> {
   const resp = await fetchWithRetry(buildGvizUrl(id, sql, opts.sheet), {
     token: opts.token,
     auth: opts.auth,
@@ -98,9 +102,17 @@ export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = 
     networkError: (e) =>
       `Network error running query (${(e as Error).message}). Check your connection and try again.`,
   });
-  return parseGvizResponse(await resp.text(), opts.dropUnlabeled, {
-    redirected: resp.redirected,
-    url: resp.url,
-  });
+  return [await resp.text(), { redirected: resp.redirected, url: resp.url }];
+}
+
+export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = {}): Promise<Row[]> {
+  const [text, meta] = await fetchGviz(id, sql, opts);
+  return parseGvizResponse(text, opts.dropUnlabeled, meta);
+}
+
+/** Map each header label of the tab to its live column letter. */
+export async function readGvizColumns(id: string, opts: GvizOptions = {}): Promise<Map<string, string>> {
+  const { cols = [] } = parseGvizTable(...(await fetchGviz(id, "SELECT * LIMIT 1", opts)));
+  return new Map(cols.flatMap((c) => (c.label && c.id ? [[c.label, c.id] as const] : [])));
 }
 
