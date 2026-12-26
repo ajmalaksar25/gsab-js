@@ -22,6 +22,7 @@ const db = connect("<sheet url or id>").sheet();          // "anyone with link" 
 const rows = await db.read();                              // all rows, keyed by header
 const pro  = await db.read({ plan: "pro" });               // client-side filter
 const older = await db.read({ age: { $gte: 30 } });        // $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$contains/$regex
+const some = await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true }); // (a OR b) AND active
 const top  = await db.query("SELECT A, D ORDER BY D DESC LIMIT 10"); // server-side gviz SQL
 for await (const c of db.watch({ interval: 2000 })) { /* { added, updated, removed } */ }
 ```
@@ -38,7 +39,8 @@ const users = defineSchema({ name: "users", fields: {
 }});
 const db = connect("<sheet url or id>").sheet(users);
 const rows = await db.read();       // rows[0].id is number; age is number | null
-await db.insert({ id: 1, name: "Ada" });  // plan optional because defaulted
+const ada = await db.insert({ id: 1, name: "Ada" });  // plan optional because defaulted; returns the stored row
+// a default may be a function, e.g. () => crypto.randomUUID() (once per inserted row)
 await db.update({ id: { $gt: 0 } }, { plan: "pro" });
 ```
 
@@ -214,6 +216,9 @@ const { rows, loading, error, cache, refresh } = useSheet(db, {
   enabled: isVisible,            // false skips fetching for conditional views
 });
 // or useSheet(sharedCache) — many components, ONE poller.
+
+const { insert, update, upsert, delete: remove } = useSheet(db);
+// after one succeeds, mounted useSheet/useQuery hooks on the same manager object re-read
 
 const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   interval: 5000,

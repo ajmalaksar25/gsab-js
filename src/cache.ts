@@ -38,8 +38,9 @@ function waitForVisible(signal: AbortSignal): Promise<void> {
   });
 }
 
-export class SheetCache<TRow extends Row = Row> {
-  private manager: SheetManager<TRow, any>;
+export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
+  /** The manager this cache reads through. */
+  readonly manager: SheetManager<TRow, TInsert>;
   private interval: number;
   private filters?: Filters<TRow>;
   private key?: string;
@@ -54,7 +55,7 @@ export class SheetCache<TRow extends Row = Row> {
   private pollFailures = 0;
   private _loaded = false;
 
-  constructor(manager: SheetManager<TRow, any>, opts: CacheOptions<TRow> = {}) {
+  constructor(manager: SheetManager<TRow, TInsert>, opts: CacheOptions<TRow> = {}) {
     this.manager = manager;
     this.interval = opts.interval ?? 2000;
     this.filters = opts.filters;
@@ -261,9 +262,9 @@ export class SheetCache<TRow extends Row = Row> {
 }
 
 /** Create a reactive cache over a sheet. */
-export function createCache<TRow extends Row = Row>(
-  manager: SheetManager<TRow, any>,
+export function createCache<TRow extends Row = Row, TInsert extends Row = any>(
+  manager: SheetManager<TRow, TInsert>,
   opts: CacheOptions<TRow> = {},
-): SheetCache<TRow> {
+): SheetCache<TRow, TInsert> {
   return new SheetCache(manager, opts);
 }

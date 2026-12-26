@@ -57,6 +57,19 @@ async function compileTimeApiTypes() {
   void [id, name, age, active];
 
   await db.read({ id: { $in: [1, 2], $ne: 3 } });
+  await db.read({ $or: [{ age: { $gte: 30 } }, { $or: [{ plan: "pro" }, { active: null as any }] }], name: "Ada" });
+  await db.count({ $or: [] });
+  await db.delete({ $or: [{ id: 1 }, { id: 2 }] });
+  await db.update({ $or: [{ name: { $contains: "a" } }] }, { plan: "pro" });
+  createCache(db, { filters: { $or: [{ plan: "pro" }] } });
+  // @ts-expect-error nested filters reject unknown fields
+  await db.read({ $or: [{ emial: "ada@example.com" }] });
+  // @ts-expect-error nested operators reject the wrong value type
+  await db.delete({ $or: [{ $or: [{ id: { $gt: "1" } }] }] });
+  // @ts-expect-error nested values are typed
+  await db.read({ $or: [{ plan: 3 }] });
+  // @ts-expect-error $or takes a list
+  await db.read({ $or: { plan: "pro" } });
   // @ts-expect-error schema-typed filters reject unknown fields
   await db.read({ emial: "ada@example.com" });
   // @ts-expect-error schema-typed operators reject the wrong value type
@@ -64,6 +77,11 @@ async function compileTimeApiTypes() {
 
   await db.insert({ id: 1, name: "Ada" });
   await db.insert({ id: 1, name: "Ada", age: null, meta: { nested: true } });
+  const stored = await db.insert({ id: 2, name: "Ada" });
+  type _Stored = Assert<Equal<typeof stored, UsersRow>>;
+  const storedCheck: _Stored = true;
+  const count: number = await db.bulkInsert([{ id: 3, name: "Ada" }]);
+  void [storedCheck, count];
   // @ts-expect-error id must be a number
   await db.insert({ id: "1", name: "Ada" });
   // @ts-expect-error required name cannot be omitted
@@ -93,6 +111,25 @@ function compileTimeReactTypes() {
   const id: number = sheet.rows[0]?.id ?? 0;
   const cacheId: number | undefined = sheet.cache.get(1)?.id;
   void [id, cacheId];
+
+  async function writes() {
+    const stored = await sheet.insert({ id: 1, name: "Ada" });
+    type _Stored = Assert<Equal<typeof stored, UsersRow>>;
+    const check: _Stored = true;
+    await sheet.update({ $or: [{ id: 1 }] }, { plan: "pro" });
+    await sheet.upsert({ id: 1, name: "Ada" });
+    await sheet.delete({ id: 1 }, { confirm: true });
+    // @ts-expect-error insert through the hook takes the insert shape
+    await sheet.insert({ id: "1", name: "Ada" });
+    // @ts-expect-error update through the hook is typed too
+    await sheet.update({ id: 1 }, { plan: 3 });
+    const shared = useSheet(createCache(db));
+    await shared.insert({ id: 1, name: "Ada" });
+    // @ts-expect-error a shared cache keeps the insert shape
+    await shared.insert({ id: 1 });
+    void check;
+  }
+  void writes;
 
   const query = useQuery<{ name: string; total: number }>(db, "SELECT B, D");
   const total: number = query.rows[0]?.total ?? 0;

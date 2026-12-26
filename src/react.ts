@@ -13,7 +13,13 @@ export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TR
   enabled?: boolean;
 }
 
-export interface UseSheetResult<T extends Row = Row> {
+/** The manager's writes. Each one that succeeds re-reads the mounted hooks on the same manager. */
+type SheetWrites<T extends Row, TInsert extends Row> = Pick<
+  SheetManager<T, TInsert>,
+  "insert" | "update" | "upsert" | "delete"
+>;
+
+export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any> extends SheetWrites<T, TInsert> {
   /** Current rows (empty until the first snapshot loads). */
   rows: T[];
   /** True until the initial snapshot has loaded. */
@@ -21,12 +27,40 @@ export interface UseSheetResult<T extends Row = Row> {
   /** Last poll error; cleared by the next successful poll or manual retry. */
   error: unknown;
   /** The underlying cache — escape hatch for `get()`, `on()`, `size`, … */
-  cache: SheetCache<T>;
+  cache: SheetCache<T, TInsert>;
   /** Re-read now instead of waiting for the next poll. Failures land in `error`. */
   refresh: () => Promise<void>;
 }
 
 type State<TRow extends Row = Row> = { rows: TRow[]; loading: boolean; error: unknown };
+
+// The refresh of every mounted query, by the manager it reads.
+const mounted = new WeakMap<object, Set<() => Promise<void>>>();
+
+function onWrite(manager: object, refresh: () => Promise<void>): () => void {
+  const queries = mounted.get(manager) ?? new Set();
+  mounted.set(manager, queries.add(refresh));
+  return () => void queries.delete(refresh);
+}
+
+/** Pass a write's result or error on, re-reading the queries once it has succeeded. */
+async function refreshAfter<R>(manager: object, write: Promise<R>): Promise<R> {
+  const result = await write;
+  // Not awaited: the write is done, and each query reports its own read errors.
+  for (const refresh of mounted.get(manager) ?? []) void refresh();
+  return result;
+}
+
+function writesThrough<T extends Row, TInsert extends Row>(
+  manager: SheetManager<T, TInsert>,
+): SheetWrites<T, TInsert> {
+  return {
+    insert: (data) => refreshAfter(manager, manager.insert(data)),
+    update: (filters, updates) => refreshAfter(manager, manager.update(filters, updates)),
+    upsert: (data, opts) => refreshAfter(manager, manager.upsert(data, opts)),
+    delete: (filters, opts) => refreshAfter(manager, manager.delete(filters, opts)),
+  };
+}
 
 interface Store<TRow extends Row = Row> {
   cache: SheetCache<TRow>;
@@ -80,11 +114,26 @@ function makeStore<TRow extends Row>(
     for (const onChange of listeners) onChange();
   };
 
+  const refresh = async () => {
+    if (!enabled) return;
+    const generation = attachGeneration;
+    try {
+      if (cache.needsStart) await cache.start();
+      else await cache.refresh();
+      if (generation === attachGeneration) {
+        set({ rows: cache.all(), loading: false, error: undefined });
+      }
+    } catch (error) {
+      if (generation === attachGeneration) set({ error });
+    }
+  };
+
   const attach = () => {
     attachGeneration += 1;
     const generation = attachGeneration;
     if (!enabled) return;
     offs.push(
+      onWrite(cache.manager, refresh),
       cache.on("ready", (rows) => set({ rows, loading: false, error: undefined })),
       cache.on("change", () => set({ rows: cache.all(), error: undefined })),
       cache.on("sync", () => {
@@ -125,27 +174,15 @@ function makeStore<TRow extends Row>(
     },
     getSnapshot: () => state,
     getServerSnapshot: () => serverSnapshot,
-    async refresh() {
-      if (!enabled) return;
-      const generation = attachGeneration;
-      try {
-        if (cache.needsStart) await cache.start();
-        else await cache.refresh();
-        if (generation === attachGeneration) {
-          set({ rows: cache.all(), loading: false, error: undefined });
-        }
-      } catch (error) {
-        if (generation === attachGeneration) set({ error });
-      }
-    },
+    refresh,
   };
 }
 
 /** Subscribe a component to a SheetManager or shared SheetCache's live rows. */
-export function useSheet<T extends Row = Row>(
-  source: SheetManager<T, any> | SheetCache<T>,
+export function useSheet<T extends Row = Row, TInsert extends Row = any>(
+  source: SheetManager<T, TInsert> | SheetCache<T, TInsert>,
   opts: UseSheetOptions<T> = {},
-): UseSheetResult<T> {
+): UseSheetResult<T, TInsert> {
   const { interval, key, filters, initialData, enabled = true } = opts;
   const filtersKey = serializeForDeps(filters ?? null);
   const initialDataKey = serializeForDeps(initialData ?? null);
@@ -154,11 +191,14 @@ export function useSheet<T extends Row = Row>(
     [source, interval, key, enabled, filtersKey, initialDataKey],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  const manager = store.cache.manager as SheetManager<T, TInsert>;
+  const writes = useMemo(() => writesThrough(manager), [manager]);
   return {
+    ...writes,
     rows: state.rows as T[],
     loading: state.loading,
     error: state.error,
-    cache: store.cache,
+    cache: store.cache as SheetCache<T, TInsert>,
     refresh: store.refresh,
   };
 }
@@ -222,7 +262,9 @@ export function useQuery<TRow extends Row = Row>(
       if (!stopped && interval > 0) timer = setTimeout(poll, interval);
     };
     void poll();
+    const off = onWrite(manager, refresh);
     return () => {
+      off();
       stopped = true;
       request.current += 1;
       clearTimeout(timer);

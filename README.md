@@ -43,6 +43,18 @@ for await (const change of db.watch({ interval: 2000 })) {
 Filter operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$contains`,
 and `$regex`.
 
+Fields in one filter are ANDed. For OR, give `$or` a list of filters; it can sit beside other
+fields and can nest:
+
+```js
+// (plan is "pro" OR age is 30 or more) AND active
+await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true });
+```
+
+`$or` works wherever a filter object does (`read`, `findOne`, `count`, `update`, `delete`,
+`watch`, caches and hooks), and is applied in your process, not by Google. `{ $or: [] }` matches
+no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
+
 ## Typed schemas with `defineSchema`
 
 `defineSchema()` is a small runtime schema plus end-to-end TypeScript inference. Passing it
@@ -68,9 +80,22 @@ const db = connect(SHEET_URL).sheet(users);
 const rows = await db.read({ age: { $gte: 30 } });
 // rows[0].id: number, rows[0].name: string, rows[0].age: number | null
 
-await db.insert({ id: 1, name: "Ada" }); // plan may be omitted because it has a default
+const ada = await db.insert({ id: 1, name: "Ada" }); // plan may be omitted because it has a default
+ada.plan; // "free": insert() returns the stored row, shaped like a row from read()
 await db.update({ id: 1 }, { plan: "pro" });
 ```
+
+A `default` can be a function, called once for each inserted row that lacks the field:
+
+```js
+const fields = { id: { type: "string", primaryKey: true, default: () => crypto.randomUUID() } };
+// Node 18 has no global `crypto`: import { randomUUID } from "node:crypto" and use that.
+```
+
+`insert()` builds the row it returns from the cells it wrote, with no extra request. With a
+validator, it returns the parsed row; if the validator rejects the stored row, `insert()` still
+resolves with the unparsed one, because the row is already written. `bulkInsert()` returns the
+number of rows.
 
 Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet()` still
 returns `Record<string, unknown>` rows, writes to the first tab, and keeps numbers and
@@ -162,7 +187,7 @@ function Users() {
 ```
 
 Both hooks return `{ rows, loading, error, refresh }`; `useSheet` also returns the underlying
-`cache`. Both accept `enabled: false` to skip fetching for conditional views. Passing a
+`cache` and the writes `insert`, `update`, `upsert` and `delete`. Both accept `enabled: false` to skip fetching for conditional views. Passing a
 manager to `useSheet` gives the component its own poller (started on mount, stopped on
 unmount). To share **one** poller across many components, create the cache yourself and pass
 it in — a never-started cache is started for you (and left running); one you stopped stays
@@ -172,6 +197,23 @@ stopped, and the hook never stops a cache it didn't create:
 const cache = createCache(db, { key: "id" });  // app level (or via context)
 const { rows } = useSheet(cache);              // any number of components
 ```
+
+Write through the hook and the screen follows:
+
+```tsx
+function AddUser() {
+  const { rows, insert } = useSheet(db);
+  const add = () => insert({ id: Date.now(), name: "Ada" }).catch(alert);
+  return <button onClick={add}>Add ({rows.length})</button>;
+}
+```
+
+These take the same arguments and return the same results as the manager's methods. After a
+write succeeds, every mounted `useSheet` and `useQuery` on the same manager object (`db` here,
+including caches made from it) reads again. A failed write rejects to your code and changes no
+rows. A write still finishes if its component unmounts. Writes made directly on `db`, bulk
+writes included, and a second `.sheet()` object for the same tab appear at the next poll, or
+when you call `refresh()`.
 
 `useQuery(manager, sql, opts)` polls reactive server-side gviz SQL, waiting `interval` after
 each answer. Remember that gviz

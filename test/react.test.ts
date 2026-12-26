@@ -370,3 +370,166 @@ test("useQuery({ enabled: false }) skips fetching", async () => {
   await refresh(hook);
   assert.equal(m.calls, 0);
 });
+
+/** An in-memory sheet that counts its reads, with the writes the hooks offer. */
+function writableSheet(initial: any[] = [{ id: 1 }]) {
+  return {
+    schema: { primaryKey: "id" },
+    rows: initial,
+    reads: 0,
+    queries: 0,
+    fail: false,
+    async read() {
+      this.reads += 1;
+      return this.rows;
+    },
+    async query() {
+      this.queries += 1;
+      return [{ n: this.rows.length }];
+    },
+    async insert(row: any) {
+      if (this.fail) throw new Error("write failed");
+      this.rows = [...this.rows, row];
+      return { ...row, plan: "free" };
+    },
+    async update(filters: any, updates: any) {
+      this.rows = this.rows.map((r: any) => (r.id === filters.id ? { ...r, ...updates } : r));
+      return 1;
+    },
+    async upsert(row: any) {
+      this.rows = [...this.rows.filter((r: any) => r.id !== row.id), row];
+      return "updated" as const;
+    },
+    async delete(filters: any, opts?: any) {
+      this.rows = this.rows.filter((r: any) => r.id !== filters.id);
+      return opts?.confirm ? 1 : 0;
+    },
+  } as any;
+}
+
+const ids = (rows: any[]) => rows.map((r) => r.id);
+
+test("a write through useSheet() refreshes every mounted query of that sheet", async () => {
+  const sheet = writableSheet();
+  const other = writableSheet();
+  const { cache } = sharedSheet(sheet);
+  const writer = sheetHook(sheet);
+  const sibling = sheetHook(sheet);
+  const shared = sheetHook(cache);
+  const query = queryHook(sheet);
+  const unrelated = sheetHook(other);
+  await flush();
+  const otherReads = other.reads;
+
+  let stored: any;
+  await act(async () => void (stored = await writer.current.insert({ id: 2 })));
+  assert.deepEqual(stored, { id: 2, plan: "free" });
+  for (const hook of [writer, sibling, shared]) assert.deepEqual(ids(hook.current.rows), [1, 2]);
+  assert.deepEqual(query.current.rows, [{ n: 2 }]);
+  assert.equal(other.reads, otherReads);
+  assert.deepEqual(unrelated.current.rows, [{ id: 1 }]);
+});
+
+test("update, upsert and delete through the hook refresh too, and pass their arguments on", async () => {
+  const sheet = writableSheet();
+  const hook = sheetHook(sheet);
+  await flush();
+  await act(async () => void (await hook.current.update({ id: 1 }, { name: "Ada" })));
+  assert.deepEqual(hook.current.rows, [{ id: 1, name: "Ada" }]);
+  await act(async () => void (await hook.current.upsert({ id: 2 })));
+  assert.deepEqual(ids(hook.current.rows), [1, 2]);
+  let deleted: unknown;
+  await act(async () => void (deleted = await hook.current.delete({ id: 1 }, { confirm: true })));
+  assert.equal(deleted, 1);
+  assert.deepEqual(ids(hook.current.rows), [2]);
+});
+
+test("writes through a hook on a shared cache go to its sheet", async () => {
+  const sheet = writableSheet();
+  const { cache } = sharedSheet(sheet);
+  const hook = sheetHook(cache);
+  const query = queryHook(sheet);
+  await flush();
+  await act(async () => void (await hook.current.insert({ id: 2 })));
+  assert.deepEqual(ids(hook.current.rows), [1, 2]);
+  assert.deepEqual(query.current.rows, [{ n: 2 }]);
+});
+
+test("a failed write rejects to the caller and reads nothing again", async () => {
+  const sheet = writableSheet();
+  const hook = sheetHook(sheet);
+  await flush();
+  const reads = sheet.reads;
+  sheet.fail = true;
+  await act(async () => assert.rejects(() => hook.current.insert({ id: 2 }), /write failed/));
+  assert.equal(sheet.reads, reads);
+  assert.deepEqual(hook.current.rows, [{ id: 1 }]);
+  assert.equal(hook.current.error, undefined);
+});
+
+test("a component that unmounts during its write still gets the result, and others refresh", async () => {
+  const sheet = writableSheet();
+  const writer = sheetHook(sheet);
+  const sibling = sheetHook(sheet);
+  await flush();
+  let finish!: () => void;
+  const insert = sheet.insert.bind(sheet);
+  sheet.insert = async (row: any) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return insert(row);
+  };
+  const pending = writer.current.insert({ id: 2 });
+  writer.unmount();
+  const reads = sheet.reads;
+  await act(async () => {
+    finish();
+    assert.equal(((await pending) as any).id, 2);
+  });
+  assert.equal(sheet.reads, reads + 1); // the sibling only
+  assert.deepEqual(ids(sibling.current.rows), [1, 2]);
+  assert.equal(writer.current.cache.running, false);
+});
+
+test("disabled and unmounted queries are not read after a write", async () => {
+  const sheet = writableSheet();
+  const writer = sheetHook(sheet, { enabled: false });
+  const gone = queryHook(sheet);
+  const off = queryHook(sheet, { enabled: false });
+  await flush();
+  gone.unmount();
+  const { reads, queries } = sheet;
+  await act(async () => void (await writer.current.insert({ id: 2 })));
+  assert.equal(sheet.reads, reads);
+  assert.equal(sheet.queries, queries);
+  assert.deepEqual(off.current.rows, []);
+});
+
+test("a write during the first load is followed by a fresh read", async () => {
+  const sheet = writableSheet();
+  let release!: () => void;
+  const read = sheet.read.bind(sheet);
+  let first = true;
+  sheet.read = async () => {
+    const rows = await read(); // taken before the write below
+    if (first) {
+      first = false;
+      await new Promise<void>((resolve) => (release = resolve));
+    }
+    return rows;
+  };
+  const hook = sheetHook(sheet);
+  await act(async () => void (await hook.current.insert({ id: 2 })));
+  await act(async () => release());
+  await flush();
+  assert.deepEqual(ids(hook.current.rows), [1, 2]);
+});
+
+test("useSheet() keeps working under StrictMode after a write", async () => {
+  const sheet = writableSheet();
+  const hook = sheetHook(sheet, {}, strict);
+  await flush();
+  const reads = sheet.reads;
+  await act(async () => void (await hook.current.insert({ id: 2 })));
+  assert.equal(sheet.reads, reads + 1);
+  assert.deepEqual(ids(hook.current.rows), [1, 2]);
+});

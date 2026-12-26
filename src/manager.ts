@@ -22,6 +22,7 @@ import {
   canonicalIdentity,
   chunks,
   colLetter,
+  filterFields,
   isRecord,
   matchesFilters,
   normalizeProjection,
@@ -51,9 +52,13 @@ export type FilterOperators<T = unknown> = {
 
 type TypedFilters<TRow extends Row> = {
   [K in keyof TRow]?: TRow[K] | FilterOperators<TRow[K]>;
+} & {
+  /** At least one of these must match, as well as the fields beside it. `[]` matches nothing. */
+  $or?: readonly TypedFilters<TRow>[];
 };
 
-/** Client-side read/update/delete filters. Schemaless managers keep the original open
+/** Client-side read/update/delete filters: every field must match, and `$or` takes a list of
+ *  filters of which one must. Schemaless managers keep the original open
  *  `Record<string, unknown>` shape; a defineSchema()-typed manager restricts keys and
  *  operator values to the inferred row shape. */
 export type Filters<TRow extends Row = Row> = string extends keyof TRow
@@ -225,10 +230,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     };
   }
 
-  private _assertKnownFields(record: object, what: string): void {
+  private _assertKnownFields(fields: string[], what: string): void {
     const { schema } = this;
     if (!schema) return;
-    const unknown = Object.keys(record).filter((f) => !Object.hasOwn(schema.fields, f));
+    const unknown = fields.filter((f) => !Object.hasOwn(schema.fields, f));
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
@@ -517,15 +522,25 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return res.spreadsheetId;
   }
 
-  /** Append one row. Enforces `unique`/`primaryKey` (read-check-write); raises DuplicateKeyError. */
-  async insert(data: TInsert): Promise<void> {
-    await this.bulkInsert([data]);
+  /** Append one row and return it as read() would: every column, defaults filled in, values as the
+   *  cells hold them. Enforces `unique`/`primaryKey` (read-check-write); raises DuplicateKeyError. */
+  async insert(data: TInsert): Promise<TRow> {
+    const { headers, cells } = await this._insert([data]);
+    const row = rowToRecord(cells[0]!, headers, this.schema);
+    delete row[""]; // reads drop columns without a header
+    // The row is written by now: a validator that rejects it must not make the insert look failed.
+    const [stored] = await this._parseReadRows([row]).catch(() => [row as TRow]);
+    return stored!;
   }
 
   /** Append many rows in one call; returns the count. Enforces `unique`/`primaryKey`. */
   async bulkInsert(records: TInsert[]): Promise<number> {
+    return (await this._insert(records)).cells.length;
+  }
+
+  private async _insert(records: TInsert[]): Promise<{ headers: string[]; cells: WrittenCell[][] }> {
     this._ensureWritable("insert");
-    if (!records.length) return 0;
+    if (!records.length) return { headers: [], cells: [] };
     const prepared: TInsert[] = [];
     for (let i = 0; i < records.length; i++) {
       const input = records[i];
@@ -536,9 +551,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     const grid = await this._grid(unique ? undefined : "1:1");
     assertUniqueInsertValues(grid.rows.map((x) => x.record), prepared, this.schema);
     const headers = await this._headersFor(grid, prepared);
-    await this._append(prepared.map((r) => recordToRow(r, headers, this.schema)));
+    const cells = prepared.map((r) => recordToRow(r, headers, this.schema));
+    await this._append(cells);
     this.policy.emit({ op: "insert", sheet_id: this._id, count: prepared.length });
-    return prepared.length;
+    return { headers, cells };
   }
 
   /** Update every row matching `filters` with `updates` (omitted fields keep their value).
@@ -547,8 +563,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._assertHasFilters(filters, "update");
     this._ensureWritable("update");
     this._assertRecord(updates, "update() updates");
-    this._assertKnownFields(filters, "update() filter");
-    this._assertKnownFields(updates, "update()");
+    this._assertKnownFields(filterFields(filters), "update() filter");
+    this._assertKnownFields(Object.keys(updates), "update()");
     if (this.schema) validateRecord(this.schema, updates, true);
     const grid = await this._grid();
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
@@ -570,7 +586,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._assertHasFilters(filters, "delete");
     this._ensureWritable("delete");
     this.policy.ensureDestructiveOk("delete", opts.confirm);
-    this._assertKnownFields(filters, "delete() filter");
+    this._assertKnownFields(filterFields(filters), "delete() filter");
     const grid = await this._grid();
     const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
     if (!matches.length) return 0;
@@ -619,7 +635,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       this._assertRecord(record, `${opLabel} record ${i + 1}`);
-      this._assertKnownFields(record, opLabel);
+      this._assertKnownFields(Object.keys(record), opLabel);
       const keyValue = record[key];
       if (keyValue == null || keyValue === "") {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);
