@@ -7,6 +7,11 @@
 - **`$or`** — `{ $or: [a, b], status: "open" }` means (a OR b) AND status is open, in `read`, `findOne`, `count`, `update`, `delete`, `watch`, caches and hooks, typed by the schema. Branches nest, and `{ $or: [] }` matches no rows. Before, `$or` was read as a field name: reads matched nothing, and `update()`/`delete()` rejected it as unknown.
 - **Empty branches** — `update()` and `delete()` refuse a `$or` that matches every row (such as `{ $or: [{}] }`), as they refuse `{}`.
 
+### Writes through React hooks
+
+- **`useSheet()`** — also returns `insert`, `update`, `upsert` and `delete`. After one succeeds, the mounted `useSheet` and `useQuery` hooks on that manager read again, with no manual `refresh()`.
+- **`cache.manager`** — the manager a `SheetCache` reads through is now public.
+
 ### Writes return the stored row
 
 - **`insert()`** — returns the row as `read()` would give it back, typed by the schema, with defaults filled in and no extra request. It returned nothing before. `bulkInsert()` still returns the count.

@@ -187,7 +187,7 @@ function Users() {
 ```
 
 Both hooks return `{ rows, loading, error, refresh }`; `useSheet` also returns the underlying
-`cache`. Both accept `enabled: false` to skip fetching for conditional views. Passing a
+`cache` and the writes `insert`, `update`, `upsert` and `delete`. Both accept `enabled: false` to skip fetching for conditional views. Passing a
 manager to `useSheet` gives the component its own poller (started on mount, stopped on
 unmount). To share **one** poller across many components, create the cache yourself and pass
 it in — a never-started cache is started for you (and left running); one you stopped stays
@@ -197,6 +197,23 @@ stopped, and the hook never stops a cache it didn't create:
 const cache = createCache(db, { key: "id" });  // app level (or via context)
 const { rows } = useSheet(cache);              // any number of components
 ```
+
+Write through the hook and the screen follows:
+
+```tsx
+function AddUser() {
+  const { rows, insert } = useSheet(db);
+  const add = () => insert({ id: Date.now(), name: "Ada" }).catch(alert);
+  return <button onClick={add}>Add ({rows.length})</button>;
+}
+```
+
+These take the same arguments and return the same results as the manager's methods. After a
+write succeeds, every mounted `useSheet` and `useQuery` on the same manager object (`db` here,
+including caches made from it) reads again. A failed write rejects to your code and changes no
+rows. A write still finishes if its component unmounts. Writes made directly on `db`, bulk
+writes included, and a second `.sheet()` object for the same tab appear at the next poll, or
+when you call `refresh()`.
 
 `useQuery(manager, sql, opts)` polls reactive server-side gviz SQL, waiting `interval` after
 each answer. Remember that gviz

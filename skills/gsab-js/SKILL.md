@@ -217,6 +217,9 @@ const { rows, loading, error, cache, refresh } = useSheet(db, {
 });
 // or useSheet(sharedCache) — many components, ONE poller.
 
+const { insert, update, upsert, delete: remove } = useSheet(db);
+// after one succeeds, mounted useSheet/useQuery hooks on the same manager object re-read
+
 const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   interval: 5000,
   enabled: isVisible,

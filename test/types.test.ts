@@ -112,6 +112,25 @@ function compileTimeReactTypes() {
   const cacheId: number | undefined = sheet.cache.get(1)?.id;
   void [id, cacheId];
 
+  async function writes() {
+    const stored = await sheet.insert({ id: 1, name: "Ada" });
+    type _Stored = Assert<Equal<typeof stored, UsersRow>>;
+    const check: _Stored = true;
+    await sheet.update({ $or: [{ id: 1 }] }, { plan: "pro" });
+    await sheet.upsert({ id: 1, name: "Ada" });
+    await sheet.delete({ id: 1 }, { confirm: true });
+    // @ts-expect-error insert through the hook takes the insert shape
+    await sheet.insert({ id: "1", name: "Ada" });
+    // @ts-expect-error update through the hook is typed too
+    await sheet.update({ id: 1 }, { plan: 3 });
+    const shared = useSheet(createCache(db));
+    await shared.insert({ id: 1, name: "Ada" });
+    // @ts-expect-error a shared cache keeps the insert shape
+    await shared.insert({ id: 1 });
+    void check;
+  }
+  void writes;
+
   const query = useQuery<{ name: string; total: number }>(db, "SELECT B, D");
   const total: number = query.rows[0]?.total ?? 0;
   void total;
