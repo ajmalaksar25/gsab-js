@@ -22,7 +22,9 @@ export function applyDefaults(schema: Schema, record: Record<string, unknown>): 
   const out = { ...record };
   for (const name of schema.fieldNames) {
     const f = schema.fields[name];
-    if (isMissing(out[name]) && f.default !== undefined) out[name] = cloneDefault(f.default);
+    if (isMissing(out[name]) && f.default !== undefined) {
+      out[name] = typeof f.default === "function" ? f.default() : cloneDefault(f.default);
+    }
   }
   return out;
 }

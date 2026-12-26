@@ -80,9 +80,22 @@ const db = connect(SHEET_URL).sheet(users);
 const rows = await db.read({ age: { $gte: 30 } });
 // rows[0].id: number, rows[0].name: string, rows[0].age: number | null
 
-await db.insert({ id: 1, name: "Ada" }); // plan may be omitted because it has a default
+const ada = await db.insert({ id: 1, name: "Ada" }); // plan may be omitted because it has a default
+ada.plan; // "free": insert() returns the stored row, shaped like a row from read()
 await db.update({ id: 1 }, { plan: "pro" });
 ```
+
+A `default` can be a function, called once for each inserted row that lacks the field:
+
+```js
+const fields = { id: { type: "string", primaryKey: true, default: () => crypto.randomUUID() } };
+// Node 18 has no global `crypto`: import { randomUUID } from "node:crypto" and use that.
+```
+
+`insert()` builds the row it returns from the cells it wrote, with no extra request. With a
+validator, it returns the parsed row; if the validator rejects the stored row, `insert()` still
+resolves with the unparsed one, because the row is already written. `bulkInsert()` returns the
+number of rows.
 
 Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet()` still
 returns `Record<string, unknown>` rows, writes to the first tab, and keeps numbers and

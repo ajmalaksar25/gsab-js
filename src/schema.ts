@@ -20,6 +20,7 @@ export interface FieldDef {
   required?: boolean;
   unique?: boolean;
   primaryKey?: boolean;
+  /** A value, or a function called once for each inserted row that lacks the field. */
   default?: unknown;
   minLength?: number;
   maxLength?: number;

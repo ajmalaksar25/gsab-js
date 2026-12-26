@@ -39,7 +39,8 @@ const users = defineSchema({ name: "users", fields: {
 }});
 const db = connect("<sheet url or id>").sheet(users);
 const rows = await db.read();       // rows[0].id is number; age is number | null
-await db.insert({ id: 1, name: "Ada" });  // plan optional because defaulted
+const ada = await db.insert({ id: 1, name: "Ada" });  // plan optional because defaulted; returns the stored row
+// a default may be a function, e.g. () => crypto.randomUUID() (once per inserted row)
 await db.update({ id: { $gt: 0 } }, { plan: "pro" });
 ```
 

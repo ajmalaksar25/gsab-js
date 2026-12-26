@@ -77,6 +77,11 @@ async function compileTimeApiTypes() {
 
   await db.insert({ id: 1, name: "Ada" });
   await db.insert({ id: 1, name: "Ada", age: null, meta: { nested: true } });
+  const stored = await db.insert({ id: 2, name: "Ada" });
+  type _Stored = Assert<Equal<typeof stored, UsersRow>>;
+  const storedCheck: _Stored = true;
+  const count: number = await db.bulkInsert([{ id: 3, name: "Ada" }]);
+  void [storedCheck, count];
   // @ts-expect-error id must be a number
   await db.insert({ id: "1", name: "Ada" });
   // @ts-expect-error required name cannot be omitted
