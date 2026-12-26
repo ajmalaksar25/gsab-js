@@ -34,6 +34,7 @@ const deletedIds = (calls: Call[]) =>
   calls
     .filter((c) => c.url.endsWith(`${SID}:batchUpdate`))
     .flatMap((c) => c.body.requests)
+    .filter((r: any) => r.deleteDimension)
     .flatMap(({ deleteDimension: { range } }: any) =>
       Array.from({ length: range.endIndex - range.startIndex }, (_, i) => range.startIndex + i),
     )
@@ -167,6 +168,8 @@ test("deleteAll() and updateAll() take every row, on purpose, and follow the pol
     assert.deepEqual(updatedIds(calls), every);
     assert.equal(await db().deleteAll(), every.length);
     assert.deepEqual(deletedIds(calls), every); // and never the header
+    // Google keeps one unfrozen row, so a spare one is added first, in the same request.
+    assert.ok(calls.find((c) => c.url.endsWith(`${SID}:batchUpdate`))?.body.requests[0].appendDimension);
   });
   await withSheets(MOCK(), async (calls) => {
     const guarded = sheetFor(schema(), new AccessPolicy({ confirmDestructive: true }));
