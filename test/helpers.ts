@@ -78,7 +78,7 @@ export function hasCellWrite(calls: Call[]): boolean {
 export function gvizPayload(headers: string[], rows: unknown[][]): string {
   return `google.visualization.Query.setResponse(${JSON.stringify({
     table: {
-      cols: headers.map((label) => ({ label })),
+      cols: headers.map((label, i) => ({ id: String.fromCharCode(65 + i), label })),
       rows: rows.map((r) => ({ c: r.map((v) => (v === null ? null : { v })) })),
     },
   })});`;

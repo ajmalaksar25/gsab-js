@@ -1,6 +1,7 @@
 import { coerceRows, coerceValue, recordToRow, rowToRecord, toCell } from "./coerce";
 import { NotFoundError, ValidationError } from "./errors";
-import { runGvizQuery } from "./gviz";
+import { readGvizColumns, runGvizQuery } from "./gviz";
+import type { GvizOptions } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
 import type { ApiOptions } from "./rest";
 import { sleep } from "./util";
@@ -201,13 +202,27 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     return this._sheets(`/${this._id}:batchUpdate`, { method: "POST", body: { requests } });
   }
 
-  private async _gviz(sql: string, opts: { signal?: AbortSignal; dropUnlabeled?: boolean }): Promise<Row[]> {
-    return runGvizQuery(this._id, sql, {
-      ...opts,
-      sheet: this.schema?.name,
-      token: await this.connection.getToken(),
-      auth: this.connection.auth,
-    });
+  private async _gvizOptions(opts: GvizOptions): Promise<GvizOptions> {
+    const { auth } = this.connection;
+    return { ...opts, sheet: this.schema?.name, token: await auth.getToken(), auth };
+  }
+
+  private async _gviz(sql: string, opts: GvizOptions): Promise<Row[]> {
+    return runGvizQuery(this._id, sql, await this._gvizOptions(opts));
+  }
+
+  /** Column letters by live header, which can differ from schema order (used by select().run()). */
+  async _liveColumns(signal?: AbortSignal): Promise<(field: string) => string> {
+    this._requireSheet();
+    const columns = await readGvizColumns(this._id, await this._gvizOptions({ signal }));
+    return (field) => {
+      const letter = columns.get(field);
+      if (letter) return letter;
+      throw new NotFoundError(
+        `Field '${field}' has no column in tab '${this._tab}' yet (live headers: ${[...columns.keys()].join(", ")}). ` +
+          "The next write adds it.",
+      );
+    };
   }
 
   private _assertKnownFields(record: object, what: string): void {
