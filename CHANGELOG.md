@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-26
+
+`$or` filters, `deleteAll()` / `updateAll()`, writes through React hooks, and fixes for writes that lost or missed data.
 
 ### `$or` in filters
 

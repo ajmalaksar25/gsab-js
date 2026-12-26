@@ -620,9 +620,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       if (last?.endIndex === rowIndex - 1) last.endIndex = rowIndex;
       else ranges.push({ startIndex: rowIndex - 1, endIndex: rowIndex });
     }
-    await this._batchUpdate(
-      ranges.reverse().map((range) => ({ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", ...range } } })),
-    );
+    // Google refuses to delete every unfrozen row, so deleteAll() leaves a blank one.
+    const spare = Object.keys(filters).length ? [] : [{ appendDimension: { sheetId: gid, dimension: "ROWS", length: 1 } }];
+    await this._batchUpdate([
+      ...spare,
+      ...ranges.reverse().map((range) => ({ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", ...range } } })),
+    ]);
     this.policy.emit({ op: "delete", sheet_id: this._id, count: matches.length });
     return matches.length;
   }
