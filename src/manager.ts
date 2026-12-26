@@ -23,6 +23,7 @@ import {
   chunks,
   colLetter,
   filterFields,
+  hasCondition,
   isRecord,
   matchesFilters,
   normalizeProjection,
@@ -247,8 +248,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   private _assertHasFilters(filters: Filters<TRow> | undefined, op: "update" | "delete"): void {
-    if (!filters || Object.keys(filters).length === 0) {
-      throw new ValidationError(`${op}() needs at least one filter — an empty filter would ${op} every row.`);
+    if (!filters || !hasCondition(filters)) {
+      throw new ValidationError(
+        `${op}() needs a filter with a condition — this one would ${op} every row. ` +
+          `Leave out blank conditions, or call ${op}All() to ${op} every row on purpose.`,
+      );
     }
   }
 
@@ -561,6 +565,15 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
    *  Returns the number of rows changed. */
   async update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
     this._assertHasFilters(filters, "update");
+    return this._update(filters, updates);
+  }
+
+  /** Update every row with `updates`. Returns the number of rows changed. */
+  async updateAll(updates: Partial<TInsert>): Promise<number> {
+    return this._update({} as Filters<TRow>, updates);
+  }
+
+  private async _update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
     this._ensureWritable("update");
     this._assertRecord(updates, "update() updates");
     this._assertKnownFields(filterFields(filters), "update() filter");
@@ -584,6 +597,15 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   /** Delete every row matching `filters`. Returns the number of rows deleted. */
   async delete(filters: Filters<TRow>, opts: DeleteOptions = {}): Promise<number> {
     this._assertHasFilters(filters, "delete");
+    return this._delete(filters, opts);
+  }
+
+  /** Delete every row, keeping the header. Returns the number of rows deleted. */
+  async deleteAll(opts: DeleteOptions = {}): Promise<number> {
+    return this._delete({} as Filters<TRow>, opts);
+  }
+
+  private async _delete(filters: Filters<TRow>, opts: DeleteOptions): Promise<number> {
     this._ensureWritable("delete");
     this.policy.ensureDestructiveOk("delete", opts.confirm);
     this._assertKnownFields(filterFields(filters), "delete() filter");

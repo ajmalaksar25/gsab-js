@@ -5,6 +5,7 @@
 ### `$or` in filters
 
 - **`$or`** — `{ $or: [a, b], status: "open" }` means (a OR b) AND status is open, in `read`, `findOne`, `count`, `update`, `delete`, `watch`, caches and hooks, typed by the schema. Branches nest, and `{ $or: [] }` matches no rows. Before, `$or` was read as a field name: reads matched nothing, and `update()`/`delete()` rejected it as unknown.
+- **Blank conditions** — `update()` and `delete()` refuse any filter with no condition in it, not only `{}`: `{ $or: [{ id: 1 }, {}] }` matches every row too. Use the new `deleteAll()` and `updateAll(updates)` to mean every row; they follow the access policy like `delete()` and `update()`. Reads are unchanged.
 
 ### Writes through React hooks
 

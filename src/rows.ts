@@ -45,6 +45,13 @@ function isOperatorMap(cond: unknown): boolean {
   return keys.length > 0 && keys.every((k) => k.startsWith("$"));
 }
 
+/** False when nothing in the filter narrows the rows, as in `{}` or `{ $or: [{}] }`. */
+export function hasCondition(filters: object): boolean {
+  return Object.entries(filters).some(
+    ([field, cond]) => field !== "$or" || !Array.isArray(cond) || cond.every((f) => !isRecord(f) || hasCondition(f)),
+  );
+}
+
 /** Every field name the filters use, including those inside `$or`. */
 export function filterFields(filters: object): string[] {
   return Object.entries(filters).flatMap(([field, cond]) => {

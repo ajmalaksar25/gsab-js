@@ -55,6 +55,9 @@ await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true });
 `watch`, caches and hooks), and is applied in your process, not by Google. `{ $or: [] }` matches
 no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
 
+`update()` and `delete()` need at least one condition, so a blank filter can't wipe the sheet. To
+take every row on purpose, call `updateAll(updates)` or `deleteAll()`.
+
 ## Typed schemas with `defineSchema`
 
 `defineSchema()` is a small runtime schema plus end-to-end TypeScript inference. Passing it

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createCache } from "../src/cache.ts";
-import { ValidationError } from "../src/errors.ts";
+import { PolicyError, ValidationError } from "../src/errors.ts";
+import { AccessPolicy } from "../src/policy.ts";
 import { SID, cellBatches, gvizPayload, makeSchema, sheetFor, withSheets, type Call } from "./helpers.ts";
 
 const schema = () =>
@@ -142,6 +143,37 @@ test("a field missing from the schema is refused inside $or too, before any requ
     const typo = { $or: [{ id: 1 }, { $or: [{ emial: { $ne: "x" } }] }] };
     await assert.rejects(() => db().delete(typo), /filter.*not in the schema: emial/);
     await assert.rejects(() => db().update(typo, { status: "x" }), ValidationError);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("update() and delete() need a condition; a blank $or branch is not one", async () => {
+  await withSheets(MOCK(), async (calls) => {
+    for (const filters of [undefined, {}, [], { $or: [{}] }, { $or: [{ id: 1 }, {}] }, { $or: [{ $or: [{}] }] }] as any[]) {
+      await assert.rejects(() => db().delete(filters), /would delete every row/, JSON.stringify(filters));
+      await assert.rejects(() => db().update(filters, { status: "x" }), /would update every row/);
+    }
+    assert.equal(calls.length, 0);
+    assert.equal((await db().read({ $or: [{}] })).length, ROWS.length); // reading is unchanged
+    assert.equal(await db().delete({ $or: [{}], id: 1 }), 1);
+    assert.equal(await db().delete({ $or: [] }), 0);
+  });
+});
+
+test("deleteAll() and updateAll() take every row, on purpose, and follow the policy", async () => {
+  const every = ROWS.map((r) => r[0]); // including rows with blank cells
+  await withSheets(MOCK(), async (calls) => {
+    assert.equal(await db().updateAll({ status: "x" }), every.length);
+    assert.deepEqual(updatedIds(calls), every);
+    assert.equal(await db().deleteAll(), every.length);
+    assert.deepEqual(deletedIds(calls), every); // and never the header
+  });
+  await withSheets(MOCK(), async (calls) => {
+    const guarded = sheetFor(schema(), new AccessPolicy({ confirmDestructive: true }));
+    await assert.rejects(() => guarded.deleteAll(), /confirm: true/);
+    const readOnly = sheetFor(schema(), new AccessPolicy({ readOnly: true }));
+    await assert.rejects(() => readOnly.deleteAll({ confirm: true }), PolicyError);
+    await assert.rejects(() => readOnly.updateAll({ status: "x" }), PolicyError);
     assert.equal(calls.length, 0);
   });
 });
