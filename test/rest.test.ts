@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { APIError, ConnectionError, PermissionDeniedError, QuotaExceededError } from "../src/errors.ts";
+import { runGvizQuery } from "../src/gviz.ts";
 import { sheetsApi } from "../src/rest.ts";
 import { backoffDelay, retryAfterMs } from "../src/util.ts";
 import { connect } from "../src/index.ts";
@@ -110,5 +111,38 @@ test("a write uses the token its own earlier read refreshed", async () => {
   await withSheets({ route: stale }, async (calls) => {
     await db.insert({ id: 2, name: "Linus" });
     assert.deepEqual(authorizations(calls), ["Bearer STALE", "Bearer FRESH", "Bearer FRESH"]);
+  });
+});
+
+/** A response whose headers arrive but whose body never ends, unless the request is aborted. */
+const stalled = (_: string, init: RequestInit) =>
+  new Response(
+    new ReadableStream({
+      start: (body) => init.signal!.addEventListener("abort", () => body.error(new DOMException("Aborted", "AbortError"))),
+    }),
+  );
+const broken = () => new Response(new ReadableStream({ pull: (body) => body.error(new TypeError("terminated")) }));
+
+test("a connection that breaks while the body downloads is retried like any network error", async () => {
+  await withFetch(onceThen(broken, () => jsonResponse({ ok: true })), async (calls) => {
+    assert.deepEqual(await api("GET", { retries: 1 }), { ok: true });
+    assert.equal(calls.length, 2);
+  });
+  await withFetch(broken, async (calls) => {
+    await assert.rejects(() => api("POST"), ConnectionError);
+    assert.equal(calls.length, 1);
+  });
+});
+
+test("the timeout and the caller's signal also cover the body", { timeout: 2000 }, async () => {
+  const { signal } = new AbortController();
+  await withFetch(stalled, () =>
+    assert.rejects(() => runGvizQuery("ID", "SELECT *", { signal, timeout: 5, retries: 0 }), ConnectionError),
+  );
+  const controller = new AbortController();
+  await withFetch(stalled, async () => {
+    const read = runGvizQuery("ID", "SELECT *", { signal: controller.signal, retries: 0 });
+    setTimeout(() => controller.abort(), 5);
+    await assert.rejects(read, { name: "AbortError" });
   });
 });

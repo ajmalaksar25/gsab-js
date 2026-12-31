@@ -30,7 +30,7 @@ function detailFrom(text: string): string {
 
 async function apiFetch(auth: Credentials, url: string, opts: ApiOptions = {}): Promise<any> {
   const { method = "GET", body, ...retry } = opts;
-  const resp = await fetchWithRetry(url, {
+  const { text } = await fetchWithRetry(url, {
     ...retry,
     auth,
     // Asked for on every request, so a write uses the token its own earlier read refreshed.
@@ -41,7 +41,6 @@ async function apiFetch(auth: Credentials, url: string, opts: ApiOptions = {}): 
     idempotent: RETRYABLE_METHODS.has(method.toUpperCase()),
     errorDetail: (text, r) => detailFrom(text) || r.statusText,
   });
-  const text = await resp.text();
   return text ? JSON.parse(text) : {};
 }
 
