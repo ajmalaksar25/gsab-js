@@ -150,7 +150,7 @@ function compareCellValues(a: unknown, b: unknown): number {
   if (typeof a === "boolean" && typeof b === "boolean") return a === false ? -1 : 1;
   const sa = a instanceof Date ? a.toISOString() : String(a);
   const sb = b instanceof Date ? b.toISOString() : String(b);
-  return sa < sb ? -1 : 1;
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
 export interface SortTerm {
