@@ -74,15 +74,18 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
   });
 }
 
-export function buildGvizUrl(id: string, sql: string, sheet?: string, headers = 1): string {
+/** `gid` picks the tab when there is no `sheet` name; with neither, Google reads the first tab. */
+export function buildGvizUrl(id: string, sql: string, sheet?: string, gid?: number): string {
   const enc = encodeURIComponent;
-  let qs = `tq=${enc(sql)}&tqx=out:json&headers=${headers}`;
+  let qs = `tq=${enc(sql)}&tqx=out:json&headers=1`;
   if (sheet) qs += `&sheet=${enc(sheet)}`;
+  else if (gid !== undefined) qs += `&gid=${gid}`;
   return `${GVIZ(id)}?${qs}`;
 }
 
 export interface GvizOptions {
   sheet?: string;
+  gid?: number;
   token?: string | null;
   retries?: number;
   baseDelay?: number;
@@ -93,7 +96,7 @@ export interface GvizOptions {
 }
 
 function fetchGviz(id: string, sql: string, opts: GvizOptions): Promise<TextResponse> {
-  return fetchWithRetry(buildGvizUrl(id, sql, opts.sheet), {
+  return fetchWithRetry(buildGvizUrl(id, sql, opts.sheet, opts.gid), {
     token: opts.token,
     auth: opts.auth,
     retries: opts.retries,

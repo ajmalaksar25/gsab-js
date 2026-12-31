@@ -20,6 +20,10 @@ export const PUBLIC: Credentials = { getToken: async () => null };
 
 /** Pull a spreadsheet id out of a full Google Sheets URL, or pass an id straight through. */
 export function parseSheetId(urlOrId: string): string {
+  const other = urlOrId.match(/docs\.google\.com\/(document|presentation|forms|drawings)\//);
+  if (other) {
+    throw new ValidationError(`This URL opens a Google ${other[1]} file, not a spreadsheet: ${JSON.stringify(urlOrId)}.`);
+  }
   const m = urlOrId.match(/\/d\/([^/?#]+)/);
   const id = m ? m[1] : urlOrId;
   if (!/^[a-zA-Z0-9-_]+$/.test(id)) {
@@ -28,6 +32,17 @@ export function parseSheetId(urlOrId: string): string {
     );
   }
   return id;
+}
+
+interface UrlTab {
+  spreadsheetId: string;
+  gid: number;
+}
+
+/** The tab a Sheets URL points at. The `#` part is what the browser shows, so it wins over the query. */
+function parseUrlTab(url: string): UrlTab | undefined {
+  const m = url.match(/#(?:.*&)?gid=(\d+)/) ?? url.match(/[?&]gid=(\d+)/);
+  return m ? { spreadsheetId: parseSheetId(url), gid: Number(m[1]) } : undefined;
 }
 
 export interface ConnectOptions {
@@ -58,17 +73,21 @@ export class SheetConnection {
   spreadsheetId: string;
   auth: Credentials;
   policy?: AccessPolicy;
+  /** The tab the URL's `gid` points at. It stops applying once `spreadsheetId` changes. */
+  urlTab?: UrlTab;
 
   constructor(opts: string | ConnectOptions) {
     if (typeof opts === "string") {
       this.spreadsheetId = parseSheetId(opts);
       this.auth = PUBLIC;
+      this.urlTab = parseUrlTab(opts);
       return;
     }
     const raw = opts.spreadsheetId ?? opts.url;
     this.spreadsheetId = raw ? parseSheetId(raw) : "";
     this.auth = !opts.auth || opts.auth === "public" ? PUBLIC : opts.auth;
     this.policy = normalizeAccessPolicy(opts.policy);
+    this.urlTab = raw ? parseUrlTab(raw) : undefined;
   }
 
   getToken(): Promise<string | null> {

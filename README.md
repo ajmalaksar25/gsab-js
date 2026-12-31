@@ -40,6 +40,9 @@ for await (const change of db.watch({ interval: 2000 })) {
 }
 ```
 
+Without a schema, `.sheet()` opens the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
+there is none. A schema's name always wins over the `gid`.
+
 Filter operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$contains`,
 and `$regex`.
 
@@ -101,7 +104,7 @@ resolves with the unparsed one, because the row is already written. `bulkInsert(
 number of rows.
 
 Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet()` still
-returns `Record<string, unknown>` rows, writes to the first tab, and keeps numbers and
+returns `Record<string, unknown>` rows, writes to the tab it reads, and keeps numbers and
 booleans as they are. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
 

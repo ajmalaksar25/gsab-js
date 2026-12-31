@@ -151,8 +151,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   policy: AccessPolicy;
   private _createdIds: Set<string> = new Set();
   private _gidCache = new Map<string, number>();
-  /** Title of the spreadsheet's first tab, the one a schemaless read uses. Set before each write. */
-  private _firstTab?: string;
+  /** Title of the tab a schemaless read uses: the URL's `gid`, else the first. Set before each write. */
+  private _openTab?: string;
   private validator?: StandardSchemaV1<any, any>;
 
   constructor(
@@ -192,7 +192,12 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private get _tab(): string {
-    return this.schema?.name ?? this._firstTab ?? "Sheet1";
+    return this.schema?.name ?? this._openTab ?? "Sheet1";
+  }
+
+  private get _urlGid(): number | undefined {
+    const { spreadsheetId, urlTab } = this.connection;
+    return urlTab?.spreadsheetId === spreadsheetId ? urlTab.gid : undefined;
   }
 
   private get _gidKey(): string {
@@ -228,7 +233,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   private async _gvizOptions(opts: GvizOptions): Promise<GvizOptions> {
     const { auth } = this.connection;
-    return { ...opts, sheet: this.schema?.name, token: await auth.getToken(), auth };
+    return { ...opts, sheet: this.schema?.name, gid: this._urlGid, token: await auth.getToken(), auth };
   }
 
   private async _gviz(sql: string, opts: GvizOptions): Promise<Row[]> {
@@ -439,7 +444,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   /** Read the tab with its live header row, or only that row when `range` is "1:1". */
   private async _grid(range?: "1:1"): Promise<Grid<TRow>> {
-    if (!this.schema) this._firstTab = (await this._tabs())[0]?.title;
+    if (!this.schema) this._openTab = await this._findOpenTab();
     const res = await this._sheets(
       this._valuesUrl(this._range(range), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
     );
@@ -465,6 +470,15 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const start = grid.headers.length ? (grid.headerOnly ? await this._grid() : grid).width : 0;
     await this._writeHeaders(start, missing);
     return [...grid.headers, ...Array(start - grid.headers.length).fill(""), ...missing];
+  }
+
+  private async _findOpenTab(): Promise<string | undefined> {
+    const tabs = await this._tabs();
+    const gid = this._urlGid;
+    if (gid === undefined) return tabs[0]?.title;
+    const tab = tabs.find((t) => t.sheetId === gid);
+    if (tab) return tab.title;
+    throw new NotFoundError(`The spreadsheet has no tab with the URL's gid ${gid}. Open the tab and copy its URL again.`);
   }
 
   private async _tabs(): Promise<{ sheetId?: number; title?: string }[]> {
@@ -531,7 +545,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
     this.policy.ensureWritable("create_sheet");
-    this._firstTab = undefined;
+    this._openTab = undefined;
     const res = await this._sheets("", {
       method: "POST",
       body: { properties: { title }, sheets: [{ properties: this._newTab }] },
@@ -825,7 +839,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
    *  manager has resolved it (so multi-tab spreadsheets export this tab, not the first). */
   get csvUrl(): string {
     this._requireSheet();
-    const gid = this._gidCache.get(this._gidKey);
+    const gid = this._gidCache.get(this._gidKey) ?? (this.schema ? undefined : this._urlGid);
     return `https://docs.google.com/spreadsheets/d/${this._id}/export?format=csv` +
       (gid !== undefined ? `&gid=${gid}` : "");
   }
