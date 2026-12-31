@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DuplicateKeyError } from "../src/errors.ts";
+import { DuplicateKeyError, ValidationError } from "../src/errors.ts";
 import { appendCalls, cellBatches, gvizPayload, makeSchema, sheetFor, withSheets } from "./helpers.ts";
 
 const dailySchema = () => makeSchema({ day: { type: "date", primaryKey: true }, visits: { type: "integer" } }, "daily");
@@ -52,5 +52,46 @@ test("filters match every row they describe and nothing else", async () => {
 test("a fraction typed into an integer column does not match the integer below it", async () => {
   await withSheets({ grid: [["day", "visits"], ["2024-01-15", 2.5]], tabs: DAILY.tabs }, async () => {
     assert.equal(await sheetFor(dailySchema()).update({ visits: 2 }, { visits: 9 }), 0);
+  });
+});
+
+test("a bad operator or pattern throws only when a row reaches it", async () => {
+  const schema = makeSchema({ id: { type: "integer" }, name: { type: "string" } });
+  const db = sheetFor(schema);
+  const bad = [{ name: { $bogus: 1 } }, { name: { $regex: "[" } }];
+  await withSheets({ headers: schema.fieldNames, gvizRows: [] }, async () => {
+    for (const filters of bad) assert.deepEqual(await db.read(filters), []);
+  });
+  await withSheets({ headers: schema.fieldNames, gvizRows: [[1, "Ada"], [2, null]] }, async () => {
+    for (const filters of bad) {
+      assert.deepEqual(await db.read({ id: 9, ...filters }), []);
+      await assert.rejects(() => db.read(filters), ValidationError);
+    }
+    assert.deepEqual(await db.read({ id: 2, name: { $regex: "[" } }), []);
+  });
+});
+
+test("$in and $nin match objects by content and never match NaN", async () => {
+  const schema = makeSchema({ id: { type: "integer" }, score: { type: "float" }, meta: { type: "json" } });
+  const grid = [schema.fieldNames, [1, "n/a", '{"a":1,"b":2}'], [2, 5, "[1,2]"]];
+  await withSheets({ grid }, async () => {
+    const db = sheetFor(schema);
+    const count = (filters: Record<string, unknown>) => db.update(filters, { score: 1 });
+    assert.equal(await count({ meta: { $in: [{ b: 2, a: 1 }] } }), 1);
+    assert.equal(await count({ meta: { $nin: [[1, 2], { b: 2, a: 1 }] } }), 0);
+    assert.equal(await count({ score: { $in: [Number.NaN] } }), 0);
+    assert.equal(await count({ score: { $nin: [Number.NaN] } }), 2);
+    assert.equal(await count({ id: { $nin: 1 } }), 0);
+  });
+});
+
+test("an empty string matches blank cells, whatever the column type", async () => {
+  const schema = makeSchema({ id: { type: "integer" }, name: { type: "string" }, active: { type: "boolean" } });
+  const rows = [[1, "ab", false], [2, null, null], [null, "c", true]];
+  await withSheets({ gvizText: gvizPayload(schema.fieldNames, rows) }, async () => {
+    const db = sheetFor(schema);
+    assert.deepEqual((await db.read({ name: "" })).map((r) => r.id), [2]);
+    assert.deepEqual((await db.read({ active: "" })).map((r) => r.id), [2]);
+    assert.deepEqual((await db.read({ id: "" })).map((r) => r.name), ["c"]);
   });
 });

@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.
+
+### Breaking: a link to a tab now opens that tab
+
+- **Without a schema** — `connect(".../edit#gid=123").sheet()` now reads **and writes** the tab the link points at. It used to be the first tab. This covers `read()`, `query()`, every write, `ensureTab()` and `csvUrl`.
+- **A tab that no longer exists** — writes through a link to a deleted tab throw `NotFoundError`. They used to go to the first tab. Reads still show the first tab, because Google returns it without an error.
+- **No change** — a schema's name still picks the tab, and a plain id or a link without a `gid` still means the first tab. To keep the old behaviour, remove the `gid` from the link.
+
+### Speed and memory
+
+- **`bulkUpsert()` and unique fields** — unique values are checked in one pass. 500 records into 20,000 rows take about 23 ms of work instead of 1.4 s, and 2,000 take 30 ms instead of 5.8 s. The requests are the same.
+- **Filters** — each filter is prepared once per call, not once per row. A long `$in` list gains the most.
+- **`read({ limit })`** — with no filter, sort or validator, Google sends only the rows asked for. Before, every row was downloaded.
+- **Fewer requests** — a write that adds a column no longer reads the tab twice, and `select().run()` with no fields, filters or order skips the header lookup.
+
+### Cache and React
+
+- **Unchanged rows** — a poll or `refresh()` keeps the same object for every row that did not change, in the cache, the hooks and `watch()`. Treat rows from the cache as read-only: the same object is handed out again after every poll.
+- **Fewer renders** — `useSheet()` and `useQuery()` render only when the answer changed.
+- **A failed first read** — `cache.start()` still rejects and `useSheet()` still sets `error`, but polling goes on, and the first read that succeeds fires `ready`. Before, polling ended and the page stayed empty until a reload. `cache.running` is now true after such a failure, and `stop()` ends the polling. Calling `start()` again reads at once.
+- **`useSheet()`** — follows rows that only changed places in the sheet.
+- **Invalid dates** — an invalid `Date` in a hook's filter matches nothing instead of crashing the render.
+
+### Reads and connections
+
+- **Other Google files** — the URL of a Google document, presentation, form or drawing throws `ValidationError`.
+- **`ensureTab()` without a schema** — returns the tab that reads and writes use. Before, it looked for "Sheet1" and added one when there was none.
+- **Broken downloads** — a response that breaks or stalls after its headers is retried, and the timeout and abort signal cover it. It ends in `ConnectionError`.
+- **Sorting** — `1` and `"1"` sort as equals, so the next sort field decides their order.
+
+### Sign-in
+
+- **`loopbackAuth()`** — with no `client_secret.json`, it uses the `bundled_client.json` the Python package's login saves, and on Linux it also looks in Python's own config folder. The error when there is none says what works. Tokens stay where they were.
+
+### Types
+
+- **`upsert()`, `bulkUpsert()` and `useSheet().upsert`** — accept a record with only the key and the fields to change, as they already did at runtime. `UpsertInput` and `InferKey` are exported.
+
 ## 0.4.0 — 2026-12-26
 
 `$or` filters, `deleteAll()` / `updateAll()`, writes through React hooks, and fixes for writes that lost or missed data.

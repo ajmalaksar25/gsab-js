@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ValidationError } from "../src/errors.ts";
-import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, makeSchema, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { connect } from "../src/index.ts";
+import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, SID, makeSchema, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
 
 const db = () => sheetFor(peopleSchema());
 
@@ -59,4 +60,37 @@ test("get requires a primary key or an explicit valid key", async () => {
   const manager = sheetFor(makeSchema({ name: { type: "string" } }));
   await assert.rejects(() => manager.get("Ada"), ValidationError);
   await assert.rejects(() => manager.get("Ada", { key: "missing" }), ValidationError);
+});
+
+test("an unfiltered read asks Google for no more rows than its limit", async () => {
+  const sql = async (read: (manager: ReturnType<typeof db>) => Promise<unknown>, manager = db()) =>
+    withSheets(PEOPLE_MOCK, async (calls) => {
+      await read(manager);
+      return new URL(calls[0].url).searchParams.get("tq");
+    });
+  assert.equal(await sql((m) => m.read(undefined, { limit: 2 })), "SELECT * LIMIT 2");
+  assert.equal(await sql((m) => m.read({}, { limit: 2, offset: 1 })), "SELECT * LIMIT 3");
+  for (const read of [
+    (m: ReturnType<typeof db>) => m.read({ id: 1 }, { limit: 2 }),
+    (m: ReturnType<typeof db>) => m.read(undefined, { limit: 2, sort: "age" }),
+    (m: ReturnType<typeof db>) => m.read(undefined, { limit: Number.MAX_SAFE_INTEGER }),
+    (m: ReturnType<typeof db>) => m.read(undefined, { offset: 1 }),
+  ]) {
+    assert.equal(await sql(read), "SELECT *");
+  }
+  const validated = db().setValidator({ "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } });
+  assert.equal(await sql((m) => m.read(undefined, { limit: 2 }), validated), "SELECT *");
+  await withSheets(PEOPLE_MOCK, async () => {
+    assert.deepEqual((await db().read(undefined, { limit: 1, offset: 1 })).map((r) => r.id), [2]);
+  });
+});
+
+test("values that sort alike fall through to the next sort term", async () => {
+  const schemaless = connect(SID).sheet();
+  const gvizRows = [[1, "c"], ["1", "a"], [1, "b"]];
+  await withSheets({ headers: ["code", "name"], gvizRows }, async () => {
+    const names = async (sort: string[]) => (await schemaless.read(undefined, { sort })).map((r) => r.name);
+    assert.deepEqual(await names(["code", "name"]), ["a", "b", "c"]);
+    assert.deepEqual(await names(["-code", "name"]), ["a", "b", "c"]);
+  });
 });

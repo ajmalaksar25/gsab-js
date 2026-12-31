@@ -10,7 +10,6 @@ function isoText(value: unknown): string {
   return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : String(value);
 }
 
-/** Encode one value for a cell. Without a type (no schema) numbers and booleans stay as they are. */
 export function toCell(value: unknown, type?: FieldTypeName): string | number | boolean {
   if (value === null || value === undefined) return "";
   switch (type) {
@@ -78,16 +77,15 @@ export function rowToRecord(
 }
 
 function convertible(value: unknown, type: FieldTypeName): boolean {
-  if (value === "") return true; // reads as null
   if (type === FieldType.BOOLEAN) return BOOLEAN_WORDS.has(word(value));
   if (type !== FieldType.INTEGER && type !== FieldType.FLOAT) return true;
   return typeof value === "number" || (typeof value === "string" && value.trim() !== "");
 }
 
-/** Bring a filter or key value to the form a stored cell of this type decodes to. A value that
- *  can't be converted is returned as it is, and so equals no cell. */
 export function coerceValue(value: unknown, type: FieldTypeName | undefined): unknown {
-  if (value === null || value === undefined || !type || !convertible(value, type)) return value;
+  if (value === null || value === undefined || !type) return value;
+  const readsAsBlank = value === "";
+  if (!readsAsBlank && !convertible(value, type)) return value;
   return value instanceof Date ? toCell(value, type) : fromCell(value, type);
 }
 
@@ -97,7 +95,7 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function stableStringify(v: unknown): string {
+export function stableStringify(v: unknown): string {
   if (isPlainObject(v)) {
     return `{${Object.keys(v)
       .sort()
@@ -111,10 +109,14 @@ function stableStringify(v: unknown): string {
 }
 
 export function valuesEqual(a: unknown, b: unknown): boolean {
-  if ((isPlainObject(a) && isPlainObject(b)) || (Array.isArray(a) && Array.isArray(b))) {
-    return stableStringify(a) === stableStringify(b);
-  }
-  return a === b;
+  return a === b || (typeof a === "object" && typeof b === "object" && equalTo(b)(a));
+}
+
+export function equalTo(target: unknown): (value: unknown) => boolean {
+  const sameKind = Array.isArray(target) ? Array.isArray : isPlainObject(target) ? isPlainObject : undefined;
+  if (!sameKind) return (value) => value === target;
+  const text = stableStringify(target);
+  return (value) => sameKind(value) && stableStringify(value) === text;
 }
 
 const GVIZ_DATE = /^Date\((\d+),(\d+),(\d+)(?:,(\d+),(\d+),(\d+))?\)$/;

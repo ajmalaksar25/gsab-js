@@ -128,7 +128,7 @@ test("sync fires after every successful refresh but not after a failure", async 
   assert.equal(syncs.length, 3);
 });
 
-test("a failed start cleans up so a later start retries", async () => {
+test("a later start retries a failed one", async () => {
   const { manager, cache } = make([{ id: 1 }]);
   let calls = 0;
   const base = manager.read.bind(manager);
@@ -137,7 +137,7 @@ test("a failed start cleans up so a later start retries", async () => {
     return base();
   };
   await assert.rejects(() => cache.start(), /offline/);
-  assert.equal(cache.running, false);
+  assert.equal(cache.running, true);
   await cache.start();
   assert.equal(cache.running, true);
   assert.equal(cache.size, 1);
@@ -334,4 +334,136 @@ test("start after a successful start is a no-op and does not spawn a second poll
   await cache.start();
   assert.equal((cache as any).task, task);
   assert.equal(reads.count, 1);
+});
+
+test("a refresh keeps the object of every row that did not change", async () => {
+  const sheet = () => [{ id: 1, meta: { a: [1] } }, { id: 2, meta: { a: [2] } }];
+  const { manager, cache } = make(sheet());
+  await cache.start();
+  const [first, second] = cache.all();
+  manager.rows = sheet();
+  manager.rows[1].meta.a = [3];
+  await cache.refresh();
+  assert.equal(cache.get(1), first);
+  assert.notEqual(cache.get(2), second);
+  assert.deepEqual(cache.get(2), { id: 2, meta: { a: [3] } });
+});
+
+test("a refresh repairs a cached row the caller changed in place", async () => {
+  const { manager, cache } = make([{ id: 1, name: "Ada" }]);
+  await cache.start();
+  (cache.get(1) as any).name = "edited locally";
+  manager.rows = [{ id: 1, name: "Ada" }];
+  await cache.refresh();
+  assert.deepEqual(cache.all(), [{ id: 1, name: "Ada" }]);
+});
+
+test("rows are compared by the JSON they serialize to", async () => {
+  const seen = new Date("2024-01-01T00:00:00Z");
+  const { manager, cache } = make([{ id: 1, seen, n: Number.NaN }]);
+  const updates: any[] = [];
+  cache.on("update", (row) => updates.push(row));
+  await cache.start();
+  manager.rows = [{ id: 1, seen: new Date(seen), n: Number.NaN }];
+  await cache.refresh();
+  assert.equal(updates.length, 0);
+  manager.rows = [{ id: 1, seen: new Date("2024-01-02T00:00:00Z"), n: Number.NaN }];
+  await cache.refresh();
+  manager.rows = [{ n: Number.NaN, id: 1, seen: new Date("2024-01-02T00:00:00Z") }];
+  await cache.refresh();
+  assert.equal(updates.length, 2);
+});
+
+function offlineSheet(rows: any[], interval = 1) {
+  const { manager, cache } = make(rows, { interval });
+  const online = manager.read;
+  manager.read = async () => {
+    throw new Error("offline");
+  };
+  const events: string[] = [];
+  for (const event of ["ready", "sync"] as const) cache.on(event, () => events.push(event));
+  cache.on("insert", () => events.push("insert"));
+  return { manager, cache, events, goOnline: () => (manager.read = online) };
+}
+
+const withinHalfASecond = (promise: Promise<void>) =>
+  Promise.race([promise, new Promise<void>((_, reject) => setTimeout(() => reject(new Error("nothing happened")), 500))]);
+
+test("polling goes on after a failed first read, and the first success fires ready", async () => {
+  const { cache, events, goOnline } = offlineSheet([{ id: 1 }, { id: 2 }]);
+  await assert.rejects(() => cache.start(), /offline/);
+  assert.equal(cache.loaded, false);
+  assert.equal(events.length, 0);
+  const ready = new Promise<void>((resolve) => cache.on("ready", () => resolve()));
+  goOnline();
+  await withinHalfASecond(ready);
+  assert.deepEqual(cache.all(), [{ id: 1 }, { id: 2 }]);
+  assert.deepEqual(events.slice(0, 2), ["ready", "sync"]);
+  await cache.refresh();
+  assert.equal(events.filter((e) => e === "ready").length, 1);
+  assert.ok(!events.includes("insert"));
+});
+
+test("stop() after a failed first read ends the polling", async () => {
+  const { manager, cache, events, goOnline } = offlineSheet([{ id: 1 }]);
+  await assert.rejects(() => cache.start(), /offline/);
+  goOnline();
+  const reads = countReads(manager);
+  cache.stop();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(reads.count, 0);
+  assert.equal(cache.running, false);
+  assert.deepEqual(events, []);
+});
+
+test("start() again after a failed first read tries at once and keeps a single poll loop", async () => {
+  const { manager, cache, events, goOnline } = offlineSheet([{ id: 1 }], 100);
+  await assert.rejects(() => cache.start(), /offline/);
+  await assert.rejects(() => cache.start(), /offline/);
+  goOnline();
+  const reads = countReads(manager);
+  await Promise.all([cache.start(), cache.start()]);
+  await cache.start();
+  assert.equal(reads.count, 1);
+  assert.deepEqual(events, ["ready"]);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(reads.count, 2);
+});
+
+test("start() during a poll that recovers the first read does not read or fire ready again", async () => {
+  const { manager, cache, events } = offlineSheet([]);
+  await assert.rejects(() => cache.start(), /offline/);
+  let answer!: (rows: any[]) => void;
+  let reads = 0;
+  const polled = new Promise<void>((resolve) => {
+    manager.read = () => {
+      reads++;
+      resolve();
+      return new Promise((r) => (answer = r));
+    };
+  });
+  await withinHalfASecond(polled);
+  const started = cache.start();
+  answer([{ id: 1 }]);
+  await started;
+  assert.equal(reads, 1);
+  assert.deepEqual(cache.all(), [{ id: 1 }]);
+  assert.deepEqual(events, ["ready", "sync"]);
+});
+
+test("a stopped load that fails late leaves the newer poll loop alone", async () => {
+  const fails: Array<(e: Error) => void> = [];
+  const { manager, cache } = make([{ id: 1 }]);
+  const online = manager.read;
+  manager.read = () => new Promise((_, reject) => fails.push(reject));
+  const first = cache.start();
+  cache.stop();
+  manager.read = online;
+  await cache.start();
+  const task = (cache as any).task;
+  assert.ok(task);
+  fails[0]!(new Error("late"));
+  await assert.rejects(() => first, /late/);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((cache as any).task, task);
 });

@@ -50,7 +50,6 @@ function normRole(role: string): CanonicalShareRole {
   return normalized;
 }
 
-/** Guardrails for one SheetManager. */
 export class AccessPolicy {
   readOnly: boolean;
   allowedSheets: string[] | null;

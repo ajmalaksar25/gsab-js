@@ -24,13 +24,6 @@ export function retryAfterMs(resp: Response): number | undefined {
   return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
-/** Cancel an error response body before retrying, so keep-alive sockets can be reused. */
-export async function drainBody(resp: Response): Promise<void> {
-  try {
-    await resp.body?.cancel();
-  } catch {}
-}
-
 export function requestSignal(
   timeout: number,
   signal?: AbortSignal,

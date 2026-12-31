@@ -1,3 +1,4 @@
+import { diffKeepingUnchanged, rowKey } from "./diff";
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -38,9 +39,8 @@ function waitForVisible(signal: AbortSignal): Promise<void> {
   });
 }
 
-export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
-  /** The manager this cache reads through. */
-  readonly manager: SheetManager<TRow, TInsert>;
+export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey extends string = string> {
+  readonly manager: SheetManager<TRow, TInsert, TKey>;
   private interval: number;
   private filters?: Filters<TRow>;
   private key?: string;
@@ -53,17 +53,14 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
   private startPromise?: Promise<this>;
   private generation = 0;
   private pollFailures = 0;
+  private readyDue = false;
   private _loaded = false;
 
-  constructor(manager: SheetManager<TRow, TInsert>, opts: CacheOptions<TRow> = {}) {
+  constructor(manager: SheetManager<TRow, TInsert, TKey>, opts: CacheOptions<TRow> = {}) {
     this.manager = manager;
     this.interval = opts.interval ?? 2000;
     this.filters = opts.filters;
     this.key = opts.key ?? manager.schema?.primaryKey ?? undefined;
-  }
-
-  private _k(row: TRow): unknown {
-    return this.key ? row[this.key] : JSON.stringify(row);
   }
 
   private _commit(next: Map<unknown, TRow>): void {
@@ -73,7 +70,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
   }
 
   private _index(rows: TRow[]): Map<unknown, TRow> {
-    return new Map(rows.map((r) => [this._k(r), r]));
+    return new Map(rows.map((r) => [rowKey(r, this.key), r]));
   }
 
   /** Subscribe to insert/update/delete/change/ready/sync/error events. */
@@ -104,12 +101,13 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
     }
   }
 
-  /** Current cached rows (from the last poll). */
+  /** Current cached rows (from the last poll). Treat them as read-only: an unchanged row stays the
+   *  same object between polls. */
   all(): TRow[] {
     return [...this.snapshot.values()];
   }
 
-  /** The cached row for a key value, or undefined. */
+  /** The cached row for a key value, or undefined. Treat it as read-only, like the rows of `all()`. */
   get(key: unknown): TRow | undefined {
     return this.snapshot.get(key);
   }
@@ -129,7 +127,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
   }
 
   get needsStart(): boolean {
-    return !this.running && !this._loaded;
+    return !this._loaded && !this.startPromise;
   }
 
   /** Read and diff once. A read already in flight may predate the caller's own write, so calls
@@ -158,20 +156,24 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
 
   private async _refresh(): Promise<void> {
     const generation = this.generation;
+    const recoversFirstLoad = this.readyDue;
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
     const next = this._index(rows);
-    const added: TRow[] = [];
-    const updated: [TRow, TRow | undefined][] = [];
-    const removed: TRow[] = [];
-    for (const [k, row] of next) {
-      const prev = this.snapshot.get(k);
-      if (prev === undefined) added.push(row);
-      else if (JSON.stringify(row) !== JSON.stringify(prev)) updated.push([row, prev]);
-    }
-    for (const [k, row] of this.snapshot) {
-      if (!next.has(k)) removed.push(row);
-    }
+    if (recoversFirstLoad) {
+      this._commit(next);
+      this._emitReady();
+    } else this._commitChanges(next);
+    this._emit("sync", this.all());
+  }
+
+  private _emitReady(): void {
+    this.readyDue = false;
+    this._emit("ready", this.all());
+  }
+
+  private _commitChanges(next: Map<unknown, TRow>): void {
+    const { added, updated, removed } = diffKeepingUnchanged(this.snapshot, next);
     this._commit(next);
     for (const row of added) this._emit("insert", row);
     for (const [row, prev] of updated) this._emit("update", row, prev);
@@ -183,15 +185,17 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
         removed,
       });
     }
-    this._emit("sync", this.all());
   }
 
-  /** Load the initial snapshot, then poll in the background; concurrent calls share one load. */
+  /** Load the initial snapshot, then poll in the background; concurrent calls share one load.
+   *  Rejects when that load fails, but polling goes on and the first success fires `ready`. */
   start(): Promise<this> {
     if (this.startPromise) return this.startPromise;
-    if (this.controller) return Promise.resolve(this);
+    if (this.controller && !this.readyDue) return Promise.resolve(this);
+    this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
+    this.readyDue = true;
     let promise!: Promise<this>;
     promise = (async () => {
       try {
@@ -213,18 +217,23 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
       if (!superseded()) this._commit(this._index(rows));
     };
     try {
-      await this._track(load());
+      if (this.readyDue) await this._track(load());
     } catch (e) {
-      if (this.controller === controller) this.stop();
+      this._poll(controller);
       throw e;
     }
     if (superseded()) return this;
-    this._emit("ready", this.all());
+    if (this.readyDue) this._emitReady();
+    this._poll(controller);
+    return this;
+  }
+
+  private _poll(controller: AbortController): void {
+    if (this.controller !== controller) return;
     const task = this._loop(controller.signal).finally(() => {
       if (this.task === task) this.task = undefined;
     });
     this.task = task;
-    return this;
   }
 
   private _pollDelay(): number {
@@ -253,6 +262,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
   stop(): void {
     this.generation += 1;
     this.pollFailures = 0;
+    this.readyDue = false;
     this.controller?.abort();
     this.controller = undefined;
     this.startPromise = undefined;
@@ -262,9 +272,9 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
 }
 
 /** Create a reactive cache over a sheet. */
-export function createCache<TRow extends Row = Row, TInsert extends Row = any>(
-  manager: SheetManager<TRow, TInsert>,
+export function createCache<TRow extends Row = Row, TInsert extends Row = any, TKey extends string = string>(
+  manager: SheetManager<TRow, TInsert, TKey>,
   opts: CacheOptions<TRow> = {},
-): SheetCache<TRow, TInsert> {
+): SheetCache<TRow, TInsert, TKey> {
   return new SheetCache(manager, opts);
 }

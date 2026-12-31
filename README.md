@@ -40,6 +40,9 @@ for await (const change of db.watch({ interval: 2000 })) {
 }
 ```
 
+Without a schema, `.sheet()` reads and writes the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
+there is none. A schema's name always wins over the `gid`.
+
 Filter operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$contains`,
 and `$regex`.
 
@@ -101,7 +104,7 @@ resolves with the unparsed one, because the row is already written. `bulkInsert(
 number of rows.
 
 Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet()` still
-returns `Record<string, unknown>` rows, writes to the first tab, and keeps numbers and
+returns `Record<string, unknown>` rows, writes to the tab it reads, and keeps numbers and
 booleans as they are. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
 
@@ -154,6 +157,7 @@ cache.on("sync",   (rows) => {});  // after EVERY successful poll, changed or no
 cache.on("error",  (err) => {});   // a poll failed (polling continues)
 
 await cache.start();     // resolves once the initial snapshot is loaded ("ready")
+                         // rejects if that read fails, but polling goes on until stop()
 cache.all();             // typed current rows; cache.get(1); cache.size; cache.running
 await cache.refresh();   // read again now, e.g. right after a write
 cache.stop();            // stop polling (the snapshot stays readable)
@@ -231,8 +235,9 @@ after a 401 with a refreshed token.
 
 ### Node local development: `loopbackAuth()`
 
-In Node, `loopbackAuth()` reuses the same OAuth client the [Python `gsab` CLI](https://pypi.org/project/gsab/)
-installed — sign in once in the browser; the token is cached after:
+In Node, `loopbackAuth()` signs in once in the browser and caches the token. It needs a Google OAuth client of
+type Desktop app: pass its JSON file as `{ clientSecretPath }`, or upgrade the
+[Python `gsab` CLI](https://pypi.org/project/gsab/) and run `gsab auth login` once to use the same client as Python:
 
 ```js
 import { connect } from "gsab-js";

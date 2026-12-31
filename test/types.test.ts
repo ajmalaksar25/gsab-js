@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { connect, createCache, defineSchema, Schema, withValidator } from "../src/index.ts";
-import type { InferInsert, InferRow, StandardSchemaV1 } from "../src/index.ts";
+import type { InferInsert, InferKey, InferRow, StandardSchemaV1, UpsertInput } from "../src/index.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -27,6 +27,10 @@ const users = defineSchema({
 type UsersRow = InferRow<typeof users>;
 type UsersInsert = InferInsert<typeof users>;
 
+const _keyIsId: Assert<Equal<InferKey<typeof users>, "id">> = true;
+void _keyIsId;
+const _onlyTheKey: UpsertInput<UsersInsert, InferKey<typeof users>> = { id: 1 };
+void _onlyTheKey;
 type _IdIsNumber = Assert<Equal<UsersRow["id"], number>>;
 type _NameIsString = Assert<Equal<UsersRow["name"], string>>;
 type _DefaultedPlanIsString = Assert<Equal<UsersRow["plan"], string>>;
@@ -94,6 +98,22 @@ async function compileTimeApiTypes() {
   await db.upsert({ id: 1, name: "Ada" });
   // @ts-expect-error upsert requires the same typed insert shape
   await db.upsert({ id: "1", name: "Ada" });
+  await db.upsert({ id: 1, plan: "free" });
+  await db.bulkUpsert([{ id: 1, plan: "free" }, { id: 2, age: null }]);
+  // @ts-expect-error the key is required
+  await db.upsert({ plan: "free" });
+  // @ts-expect-error the key is required in every record
+  await db.bulkUpsert([{ id: 1 }, { plan: "free" }]);
+  // @ts-expect-error a required field may be left out, not cleared
+  await db.upsert({ id: 1, name: null });
+  // @ts-expect-error unknown fields are rejected
+  await db.upsert({ id: 1, emial: "ada@example.com" });
+  await db.upsert({ name: "Ada", plan: "pro" }, { key: "name" });
+  await db.bulkUpsert([{ name: "Ada", plan: "pro" }], { key: "name" });
+  // @ts-expect-error the named key is required
+  await db.upsert({ plan: "pro" }, { key: "name" });
+  const dynamicKey: { key?: string } = {};
+  await db.upsert({ id: 1, name: "Ada" }, dynamicKey);
 
   for await (const change of db.watch()) {
     const changedId: number = change.added[0]?.id ?? 0;
@@ -118,6 +138,10 @@ function compileTimeReactTypes() {
     const check: _Stored = true;
     await sheet.update({ $or: [{ id: 1 }] }, { plan: "pro" });
     await sheet.upsert({ id: 1, name: "Ada" });
+    await sheet.upsert({ id: 1, plan: "free" });
+    await sheet.upsert({ name: "Ada", plan: "pro" }, { key: "name" });
+    // @ts-expect-error upsert through the hook needs the key too
+    await sheet.upsert({ plan: "free" });
     await sheet.delete({ id: 1 }, { confirm: true });
     // @ts-expect-error insert through the hook takes the insert shape
     await sheet.insert({ id: "1", name: "Ada" });
@@ -127,6 +151,9 @@ function compileTimeReactTypes() {
     await shared.insert({ id: 1, name: "Ada" });
     // @ts-expect-error a shared cache keeps the insert shape
     await shared.insert({ id: 1 });
+    await shared.upsert({ id: 1, plan: "free" });
+    // @ts-expect-error a shared cache keeps the key
+    await shared.upsert({ plan: "free" });
     void check;
   }
   void writes;
@@ -159,12 +186,41 @@ async function compileTimeStandardSchemaTypes() {
   // @ts-expect-error standard-schema input still rejects a wrong id type
   await validated.insert({ id: "1", name: "Ada" });
 
+  await validated.upsert({ id: 1, plan: "free" });
+  // @ts-expect-error a validated sheet keeps the key
+  await validated.upsert({ plan: "free" });
+
   const helper = withValidator(connect("1abcDEF-_xyz").sheet(users), userValidator);
+  await helper.upsert({ id: 1, plan: "free" });
   const helperRows = await helper.read();
   const helperUpper: string = helperRows[0].upper;
   void helperUpper;
 }
 void compileTimeStandardSchemaTypes;
+
+async function compileTimeUpsertTypes() {
+  const conn = connect("1abcDEF-_xyz");
+  const tokens = conn.sheet(
+    defineSchema({
+      name: "tokens",
+      fields: { id: { type: "string", primaryKey: true, default: () => "new" }, owner: { type: "string", required: true } },
+    }),
+  );
+  const insertShape: Parameters<typeof tokens.insert>[0] = { owner: "Ada" };
+  await tokens.upsert(insertShape);
+  await tokens.upsert({ id: "a" });
+
+  const keyless = conn.sheet(
+    defineSchema({ name: "keyless", fields: { email: { type: "string", required: true }, name: { type: "string", required: true } } }),
+  );
+  await keyless.upsert({ email: "ada@example.com" }, { key: "email" });
+  // @ts-expect-error a schema without a primary key needs { key } for a partial record
+  await keyless.upsert({ email: "ada@example.com" });
+
+  await conn.sheet().upsert({ id: 1, note: null }, { key: "id" });
+  await conn.sheet<{ id: number; name: string }>({ name: "manual", fields: {} }).upsert({ id: 1 });
+}
+void compileTimeUpsertTypes;
 
 void compileTimeApiTypes;
 void compileTimeReactTypes;

@@ -19,14 +19,13 @@ export class PolicyError extends GSABError {}
 export const RETRYABLE_STATUSES: Set<number> = new Set([429, 500, 502, 503, 504]);
 
 export function errorForStatus(status: number, detail: string): GSABError {
-  const low = detail.toLowerCase();
   if (status === 401) {
     return new AuthError(
       `Not authenticated with Google (${detail}). Sign in again (Node: run the loopback login; browser: request a fresh token).`,
     );
   }
   if (status === 403) {
-    if (/quota|rate ?limit/.test(low)) {
+    if (/quota|rate ?limit/i.test(detail)) {
       return new QuotaExceededError(`Google API quota exceeded (${detail}). Wait, then retry.`);
     }
     return new PermissionDeniedError(

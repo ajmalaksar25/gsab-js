@@ -18,7 +18,6 @@ const schema = () =>
     meta: { type: "json" },
   });
 
-// Sheet row = id + 1. Blank cells, a zero, a false, quotes and number-like text are all in here.
 const ROWS = [
   [1, "O'Brien", "open", 36, true, "1988-12-10", "2024-01-01T10:00:00", '{"a":1}'],
   [2, 'say "hi"', "closed", 0, false, "1994-01-01", "2024-01-02T10:00:00", ""],
@@ -42,7 +41,6 @@ const deletedIds = (calls: Call[]) =>
 const updatedIds = (calls: Call[]) =>
   cellBatches(calls).flatMap((c) => c.body.data).map((d: any) => Number(d.range.match(/\d+$/)[0]) - 1);
 
-/** Run one filter through every entry point that takes one, and check they all pick `ids`. */
 async function expectMatches(filters: Record<string, unknown>, ids: number[]) {
   const label = JSON.stringify(filters);
   await withSheets(MOCK(), async (calls) => {
@@ -82,7 +80,6 @@ test("a $or that is not a list of filters matches no rows", async () => {
 });
 
 test("$or branches treat blank cells, types and quotes exactly as plain filters do", async () => {
-  // A blank cell is null: it equals null, differs from everything else and is never ordered.
   await expectMatches({ $or: [{ age: null }, { age: 0 }] }, [2, 3]);
   await expectMatches({ $or: [{ age: { $lt: 10 } }, { born: { $lt: "1985-01-01" } }] }, [2, 4, 5]);
   await expectMatches({ $or: [{ active: false }, { name: "nobody" }] }, [2, 5]);
@@ -140,7 +137,6 @@ test("watch() and createCache() take $or filters", async () => {
 
 test("a field missing from the schema is refused inside $or too, before any request", async () => {
   await withSheets(MOCK(), async (calls) => {
-    // `emial != x` is true for every row, so a typo must not get through to delete().
     const typo = { $or: [{ id: 1 }, { $or: [{ emial: { $ne: "x" } }] }] };
     await assert.rejects(() => db().delete(typo), /filter.*not in the schema: emial/);
     await assert.rejects(() => db().update(typo, { status: "x" }), ValidationError);
@@ -155,20 +151,19 @@ test("update() and delete() need a condition; a blank $or branch is not one", as
       await assert.rejects(() => db().update(filters, { status: "x" }), /would update every row/);
     }
     assert.equal(calls.length, 0);
-    assert.equal((await db().read({ $or: [{}] })).length, ROWS.length); // reading is unchanged
+    assert.equal((await db().read({ $or: [{}] })).length, ROWS.length);
     assert.equal(await db().delete({ $or: [{}], id: 1 }), 1);
     assert.equal(await db().delete({ $or: [] }), 0);
   });
 });
 
 test("deleteAll() and updateAll() take every row, on purpose, and follow the policy", async () => {
-  const every = ROWS.map((r) => r[0]); // including rows with blank cells
+  const every = ROWS.map((r) => r[0]);
   await withSheets(MOCK(), async (calls) => {
     assert.equal(await db().updateAll({ status: "x" }), every.length);
     assert.deepEqual(updatedIds(calls), every);
     assert.equal(await db().deleteAll(), every.length);
-    assert.deepEqual(deletedIds(calls), every); // and never the header
-    // Google keeps one unfrozen row, so a spare one is added first, in the same request.
+    assert.deepEqual(deletedIds(calls), every);
     assert.ok(calls.find((c) => c.url.endsWith(`${SID}:batchUpdate`))?.body.requests[0].appendDimension);
   });
   await withSheets(MOCK(), async (calls) => {
