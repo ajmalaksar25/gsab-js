@@ -145,3 +145,24 @@ test("the timeout and the caller's signal also cover the body", { timeout: 2000 
     await assert.rejects(read, { name: "AbortError" });
   });
 });
+
+test("a failed request's timeout timer is cleared before the wait for the next try", async (t) => {
+  const timeout = 54_321;
+  const timers = new Set<unknown>();
+  let runningDuringBackoff: number | undefined;
+  const { setTimeout: set, clearTimeout: clear } = globalThis;
+  t.mock.method(globalThis, "setTimeout", ((fn: () => void, ms: number) => {
+    const id = set(fn, ms);
+    if (ms === timeout) timers.add(id);
+    else runningDuringBackoff ??= timers.size;
+    return id;
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, "clearTimeout", ((id: any) => {
+    timers.delete(id);
+    clear(id);
+  }) as typeof clearTimeout);
+  await withFetch(onceThen(() => Promise.reject(new TypeError("socket")), () => jsonResponse({ ok: true })), async () => {
+    await api("GET", { timeout, baseDelay: 1, signal: new AbortController().signal });
+  });
+  assert.equal(runningDuringBackoff, 0);
+});

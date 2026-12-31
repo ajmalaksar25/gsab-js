@@ -44,6 +44,21 @@ export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}):
   }
 }
 
+async function fetchText(
+  url: string,
+  init: RequestInit,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<{ resp: Response; text: string }> {
+  const linked = requestSignal(timeout, signal);
+  try {
+    const resp = await fetch(url, { ...init, signal: linked.signal });
+    return { resp, text: await resp.text() };
+  } finally {
+    linked.cleanup();
+  }
+}
+
 async function fetchWithBackoff(url: string, opts: RetryFetchOptions, token?: string | null): Promise<TextResponse> {
   const {
     method = "GET",
@@ -61,19 +76,15 @@ async function fetchWithBackoff(url: string, opts: RetryFetchOptions, token?: st
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const canRetry = idempotent && attempt < retries;
-    const linked = requestSignal(timeout, signal);
     let resp: Response;
     let text: string;
     try {
-      resp = await fetch(url, { method, headers: requestHeaders, body, signal: linked.signal });
-      text = await resp.text();
+      ({ resp, text } = await fetchText(url, { method, headers: requestHeaders, body }, timeout, signal));
     } catch (e) {
       if (signal?.aborted) throw e;
       if (!canRetry) throw new ConnectionError(networkError(e), { cause: e });
       await sleep(backoffDelay(baseDelay, attempt), signal);
       continue;
-    } finally {
-      linked.cleanup();
     }
     if (resp.status < 400) return { text, url: resp.url, redirected: resp.redirected };
     const transient = RETRYABLE_STATUSES.has(resp.status) || (resp.status === 403 && isRateLimitError(text));
