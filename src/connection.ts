@@ -4,7 +4,7 @@ import type { Row } from "./manager";
 import { normalizeAccessPolicy } from "./policy";
 import type { AccessPolicy, AccessPolicyOptions } from "./policy";
 import { normalizeSchema } from "./schema";
-import type { InferInsert, InferRow, Schema, SchemaDef } from "./schema";
+import type { InferInsert, InferKey, InferRow, Schema, SchemaDef } from "./schema";
 import type { InferStandardInput, InferStandardOutput, StandardSchemaV1 } from "./standard-schema";
 
 /** Supplies a Google OAuth access token, or null for an unauthenticated public read.
@@ -80,17 +80,20 @@ export class SheetConnection {
   sheet<S extends Schema<any, any>, V extends StandardSchemaV1<any, any>>(
     schema: S,
     opts: SheetOptions<V> & { validator: V },
-  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>>;
+  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>, InferKey<S>>;
   sheet<S extends Schema<any, any>, V extends StandardSchemaV1<any, any>>(
     schema: S,
     opts: SheetOptions<V> & { validate: V },
-  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>>;
-  sheet<S extends Schema<any, any>>(schema: S, opts?: SheetOptions): SheetManager<InferRow<S>, InferInsert<S>>;
+  ): SheetManager<ValidatedRow<V>, ValidatedInsert<S, V>, InferKey<S>>;
+  sheet<S extends Schema<any, any>>(
+    schema: S,
+    opts?: SheetOptions,
+  ): SheetManager<InferRow<S>, InferInsert<S>, InferKey<S>>;
   sheet<TRow extends Row = Row, TInsert extends Row = TRow>(
     schema?: Schema<any, any> | SchemaDef,
     opts?: SheetOptions,
   ): SheetManager<TRow, TInsert>;
-  sheet(schema?: Schema | SchemaDef, opts: SheetOptions = {}): SheetManager<any, any> {
+  sheet(schema?: Schema | SchemaDef, opts: SheetOptions = {}): SheetManager<any, any, any> {
     return new SheetManager(this, schema ? normalizeSchema(schema) : undefined, opts);
   }
 }

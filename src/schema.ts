@@ -93,7 +93,18 @@ export type InferRow<S> = S extends Schema<infer TRow, infer _TInsert> ? TRow : 
 /** The accepted insert/update row type carried by a Schema returned from defineSchema(). */
 export type InferInsert<S> = S extends Schema<infer _TRow, infer TInsert> ? TInsert : Record<string, unknown>;
 
-export class Schema<TRow extends Record<string, unknown> = Record<string, unknown>, _TInsert extends Record<string, unknown> = TRow> {
+/** The name of the primary-key field carried by a Schema returned from defineSchema(). */
+export type InferKey<S> = S extends Schema<infer _TRow, infer _TInsert, infer TKey> ? TKey : string;
+
+type PrimaryKeyOf<TFields> = {
+  [K in keyof TFields]: TFields[K] extends { primaryKey: true } ? K : never;
+}[keyof TFields] & string;
+
+export class Schema<
+  TRow extends Record<string, unknown> = Record<string, unknown>,
+  _TInsert extends Record<string, unknown> = TRow,
+  _TKey extends string = string,
+> {
   name: string;
   fields: Record<string, FieldDef>;
   fieldNames: string[];
@@ -127,8 +138,8 @@ export class Schema<TRow extends Record<string, unknown> = Record<string, unknow
 export function defineSchema<const TFields extends Record<string, FieldDef>>(def: {
   name: string;
   fields: TFields;
-}): Schema<InferRowFields<TFields>, InferInsertFields<TFields>> {
-  return new Schema(def) as Schema<InferRowFields<TFields>, InferInsertFields<TFields>>;
+}): Schema<InferRowFields<TFields>, InferInsertFields<TFields>, PrimaryKeyOf<TFields>> {
+  return new Schema(def) as Schema<InferRowFields<TFields>, InferInsertFields<TFields>, PrimaryKeyOf<TFields>>;
 }
 
 export function normalizeSchema(s: Schema | SchemaDef): Schema {

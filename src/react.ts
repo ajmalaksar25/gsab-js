@@ -6,7 +6,7 @@ import { SheetCache, createCache } from "./cache";
 import type { CacheOptions } from "./cache";
 import { stableStringify } from "./coerce";
 import { sameJson } from "./diff";
-import type { Row, SheetManager } from "./manager";
+import type { Row, SheetManager, UpsertInput } from "./manager";
 
 export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TRow> {
   /** SSR/initial rows rendered immediately and replaced by the first live snapshot. */
@@ -16,12 +16,13 @@ export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TR
 }
 
 /** The manager's writes. Each one that succeeds re-reads the mounted hooks on the same manager. */
-type SheetWrites<T extends Row, TInsert extends Row> = Pick<
-  SheetManager<T, TInsert>,
+type SheetWrites<T extends Row, TInsert extends Row, TKey extends string> = Pick<
+  SheetManager<T, TInsert, TKey>,
   "insert" | "update" | "upsert" | "delete"
 >;
 
-export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any> extends SheetWrites<T, TInsert> {
+export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any, TKey extends string = string>
+  extends SheetWrites<T, TInsert, TKey> {
   /** Current rows (empty until the first snapshot loads). */
   rows: T[];
   /** True until the initial snapshot has loaded. */
@@ -29,7 +30,7 @@ export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any> 
   /** Last poll error; cleared by the next successful poll or manual retry. */
   error: unknown;
   /** The underlying cache — escape hatch for `get()`, `on()`, `size`, … */
-  cache: SheetCache<T, TInsert>;
+  cache: SheetCache<T, TInsert, TKey>;
   /** Re-read now instead of waiting for the next poll. Failures land in `error`. */
   refresh: () => Promise<void>;
 }
@@ -53,13 +54,13 @@ async function refreshAfter<R>(manager: object, write: Promise<R>): Promise<R> {
   return result;
 }
 
-function writesThrough<T extends Row, TInsert extends Row>(
-  manager: SheetManager<T, TInsert>,
-): SheetWrites<T, TInsert> {
+function writesThrough<T extends Row, TInsert extends Row, TKey extends string>(
+  manager: SheetManager<T, TInsert, TKey>,
+): SheetWrites<T, TInsert, TKey> {
   return {
     insert: (data) => refreshAfter(manager, manager.insert(data)),
     update: (filters, updates) => refreshAfter(manager, manager.update(filters, updates)),
-    upsert: (data, opts) => refreshAfter(manager, manager.upsert(data, opts)),
+    upsert: (data: UpsertInput<TInsert, TKey>, opts?: { key?: string }) => refreshAfter(manager, manager.upsert(data, opts)),
     delete: (filters, opts) => refreshAfter(manager, manager.delete(filters, opts)),
   };
 }
@@ -172,10 +173,10 @@ function makeStore<TRow extends Row>(
 }
 
 /** Subscribe a component to a SheetManager or shared SheetCache's live rows. */
-export function useSheet<T extends Row = Row, TInsert extends Row = any>(
-  source: SheetManager<T, TInsert> | SheetCache<T, TInsert>,
+export function useSheet<T extends Row = Row, TInsert extends Row = any, TKey extends string = string>(
+  source: SheetManager<T, TInsert, TKey> | SheetCache<T, TInsert, TKey>,
   opts: UseSheetOptions<T> = {},
-): UseSheetResult<T, TInsert> {
+): UseSheetResult<T, TInsert, TKey> {
   const { interval, key, filters, initialData, enabled = true } = opts;
   const filtersKey = stableStringify(filters ?? null);
   const initialDataKey = useMemo(() => stableStringify(initialData ?? null), [initialData]);
@@ -184,14 +185,14 @@ export function useSheet<T extends Row = Row, TInsert extends Row = any>(
     [source, interval, key, enabled, filtersKey, initialDataKey],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
-  const manager = store.cache.manager as SheetManager<T, TInsert>;
+  const manager = store.cache.manager as SheetManager<T, TInsert, TKey>;
   const writes = useMemo(() => writesThrough(manager), [manager]);
   return {
     ...writes,
     rows: state.rows as T[],
     loading: state.loading,
     error: state.error,
-    cache: store.cache as SheetCache<T, TInsert>,
+    cache: store.cache as SheetCache<T, TInsert, TKey>,
     refresh: store.refresh,
   };
 }

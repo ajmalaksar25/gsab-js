@@ -64,6 +64,17 @@ type TypedFilters<TRow extends Row> = {
 export type Filters<TRow extends Row = Row> = string extends keyof TRow
   ? Record<string, unknown>
   : TypedFilters<TRow>;
+
+/** What upsert() takes: an insert, or any part of one that has the key. Without a known key
+ *  field, any part of an insert. */
+export type UpsertInput<TInsert extends Row, TKey extends string = string> =
+  | TInsert
+  | (string extends TKey
+      ? Partial<TInsert>
+      : [TKey] extends [never]
+        ? never
+        : Partial<TInsert> & { [K in TKey & keyof TInsert]-?: NonNullable<TInsert[K]> });
+
 /** Public-link roles for share(); "editor"/"viewer" are aliases (Sheets UI terms). */
 export type ShareRole = "reader" | "commenter" | "writer" | "editor" | "viewer";
 
@@ -133,7 +144,7 @@ function keyIdentity(value: unknown): string {
 
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
  *  (create / insert / update / delete / upsert / share via the Sheets + Drive REST API). */
-export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
+export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TKey extends string = string> {
   connection: SheetConnection;
   schema?: Schema<TRow, TInsert>;
   /** The effective guardrail policy for this manager. */
@@ -146,7 +157,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
   constructor(
     connection: SheetConnection,
-    schema?: Schema<TRow, TInsert>,
+    schema?: Schema<TRow, TInsert, TKey>,
     opts: SheetManagerOptions | AccessPolicy = {},
   ) {
     this.connection = connection;
@@ -642,22 +653,35 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
   }
 
   /** Insert, or update the row whose key matches (default key = the schema's primaryKey). */
-  async upsert(data: TInsert, opts: { key?: string } = {}): Promise<"inserted" | "updated"> {
+  upsert<K extends keyof TInsert & string>(
+    data: UpsertInput<TInsert, K>,
+    opts: { key: K },
+  ): Promise<"inserted" | "updated">;
+  upsert(data: UpsertInput<TInsert, TKey>, opts?: { key?: string }): Promise<"inserted" | "updated">;
+  async upsert(data: Partial<TInsert>, opts: { key?: string } = {}): Promise<"inserted" | "updated"> {
     const result = await this._upsertCore([data], opts, "upsert()", true);
     return result.updated ? "updated" : "inserted";
   }
 
   /** Insert-or-update many records keyed on `key` (default: the schema primary key). Reads once,
    *  then appends new rows and targeted per-cell updates in chunks. Last write wins per key. */
+  bulkUpsert<K extends keyof TInsert & string>(
+    records: UpsertInput<TInsert, K>[],
+    opts: { key: K },
+  ): Promise<{ inserted: number; updated: number }>;
+  bulkUpsert(
+    records: UpsertInput<TInsert, TKey>[],
+    opts?: { key?: string },
+  ): Promise<{ inserted: number; updated: number }>;
   async bulkUpsert(
-    records: TInsert[],
+    records: Partial<TInsert>[],
     opts: { key?: string } = {},
   ): Promise<{ inserted: number; updated: number }> {
     return this._upsertCore(records, opts, "bulkUpsert()", false);
   }
 
   private async _upsertCore(
-    records: TInsert[],
+    records: Partial<TInsert>[],
     opts: { key?: string },
     opLabel: string,
     firstMatchOnly: boolean,
@@ -667,7 +691,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     if (!records.length) return { inserted: 0, updated: 0 };
 
     const keyType = this.schema?.fields[key]?.type;
-    const deduped = new Map<string, TInsert>();
+    const deduped = new Map<string, Partial<TInsert>>();
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       this._assertRecord(record, `${opLabel} record ${i + 1}`);
@@ -697,7 +721,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       for (const { rowIndex, record: existing } of matches) {
         updatesByRow.set(rowIndex, await this._validatedPatch(existing, record, `bulkUpsert update row ${rowIndex}`));
       }
-      if (!matches.length) toAppend.push(await this._prepareInsert(record, "bulkUpsert insert record"));
+      if (!matches.length) toAppend.push(await this._prepareInsert(record as TInsert, "bulkUpsert insert record"));
     }
 
     assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, inserts: toAppend, operation: "upsert" });
@@ -809,10 +833,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
 
 /** Attach a Standard Schema validator to a manager. Writes are validated with
  *  `~standard.validate()` and read rows are parsed into the validator's output shape. */
-export function withValidator<TRow extends Row, TInsert extends Row, V extends StandardSchemaV1<any, any>>(
-  manager: SheetManager<TRow, TInsert>,
+export function withValidator<
+  TRow extends Row,
+  TInsert extends Row,
+  V extends StandardSchemaV1<any, any>,
+  TKey extends string = string,
+>(
+  manager: SheetManager<TRow, TInsert, TKey>,
   validator: V,
-): SheetManager<InferStandardOutput<V> extends Row ? InferStandardOutput<V> : Row, TInsert> {
-  manager.setValidator(validator);
-  return manager as unknown as SheetManager<InferStandardOutput<V> extends Row ? InferStandardOutput<V> : Row, TInsert>;
+): SheetManager<InferStandardOutput<V> extends Row ? InferStandardOutput<V> : Row, TInsert, TKey> {
+  return manager.setValidator(validator) as SheetManager<any, TInsert, TKey>;
 }
