@@ -181,7 +181,8 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   /** Execute the query server-side against the live column order, and decode rows like read(). */
   async run(opts: { signal?: AbortSignal } = {}): Promise<TRow[]> {
-    const sql = this.render(await this.manager._liveColumns(opts.signal));
+    const namesColumns = this.fields.length || this.wheres.length || this.orders.length;
+    const sql = namesColumns ? this.render(await this.manager._liveColumns(opts.signal)) : this.toSql();
     const rows = coerceRows(await this.manager.query(sql, opts), this.manager.schema);
     return this.manager._parseReadRows(rows, "query row");
   }

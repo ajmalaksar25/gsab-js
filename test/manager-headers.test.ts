@@ -38,6 +38,7 @@ test("a schema field missing from the live header gets a new column on the right
     assert.equal(await db().update({ id: 1 }, { plan: "pro" }), 1);
     assert.deepEqual(headerWrites(calls), [["'users'!D1:D1", ["plan"]]]);
     assert.deepEqual(cellBatches(calls)[0]!.body.data, [{ range: "'users'!D2", values: [["pro"]] }]);
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "PUT", "POST"]); // the tab is read once
   });
   await withSheets({ grid }, async (calls) => {
     assert.deepEqual(await db().bulkUpsert([{ id: 1, plan: "pro" }, { id: 2, name: "Linus" }]), { inserted: 1, updated: 1 });

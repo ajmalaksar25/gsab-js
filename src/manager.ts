@@ -124,6 +124,7 @@ interface Grid<TRow extends Row> {
   rows: GridRow<TRow>[];
   /** Columns in use by the header or any data row that was read. */
   width: number;
+  headerOnly: boolean;
 }
 
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
@@ -435,7 +436,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       if (blankRow(cells)) return;
       rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, names, this.schema) as TRow });
     });
-    return { headers, rows, width: values.reduce((w, cells) => Math.max(w, cells.length), 0) };
+    const width = values.reduce((w, cells) => Math.max(w, cells.length), 0);
+    return { headers, rows, width, headerOnly: range !== undefined };
   }
 
   /** Return the live headers, first adding any schema field (or, without a schema, any written
@@ -444,9 +446,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     const fields = this.schema?.fieldNames ?? [...records].flatMap((r) => Object.keys(r));
     const missing = [...new Set(fields)].filter((f) => !grid.headers.includes(f));
     if (!missing.length) return grid.headers;
-    // Measure the whole tab: a data column without a header is in use too, and insert() may have
-    // read only row 1.
-    const start = grid.headers.length ? (await this._grid()).width : 0;
+    // A data column without a header is in use too.
+    const start = grid.headers.length ? (grid.headerOnly ? await this._grid() : grid).width : 0;
     await this._writeHeaders(start, missing);
     return [...grid.headers, ...Array(start - grid.headers.length).fill(""), ...missing];
   }

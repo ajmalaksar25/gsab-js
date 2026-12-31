@@ -65,6 +65,9 @@ test("QueryBuilder runs through manager.query and returns rows", async () => {
     const rows = await db().select("id", "name").where("id", "=", 1).run();
     assert.equal(rows.length, 3);
     assert.deepEqual(gvizQueries(calls), ["SELECT * LIMIT 1", "SELECT A, B WHERE A = 1"]);
+    calls.length = 0;
+    await db().select().limit(2).run(); // names no column, so needs no header lookup
+    assert.deepEqual(gvizQueries(calls), ["SELECT * LIMIT 2"]);
     assert.ok(db().select("id") instanceof QueryBuilder);
   });
 });
