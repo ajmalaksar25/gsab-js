@@ -37,7 +37,6 @@ test("loopbackAuth throws a helpful AuthError when no client secret exists", asy
   );
 });
 
-/** Point every folder gsab looks in at an empty temp folder, as if running on `platform`. */
 function fakeHome(t: TestContext, platform: NodeJS.Platform) {
   const home = tempDir(t);
   const realPlatform = process.platform;

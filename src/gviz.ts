@@ -60,7 +60,6 @@ function parseGvizTable(text: string, meta?: GvizMeta): GvizTable {
   return payload.table || {};
 }
 
-/** Parse a gviz payload into row objects keyed by column label. */
 export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: GvizMeta): Row[] {
   const table = parseGvizTable(text, meta);
   // A SELECT * over a grid with blank trailing columns yields header-less columns.
@@ -74,7 +73,6 @@ export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: Gv
   });
 }
 
-/** `gid` picks the tab when there is no `sheet` name; with neither, Google reads the first tab. */
 export function buildGvizUrl(id: string, sql: string, sheet?: string, gid?: number): string {
   const enc = encodeURIComponent;
   let qs = `tq=${enc(sql)}&tqx=out:json&headers=1`;
@@ -113,7 +111,6 @@ export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = 
   return parseGvizResponse(resp.text, opts.dropUnlabeled, resp);
 }
 
-/** Map each header label of the tab to its live column letter. */
 export async function readGvizColumns(id: string, opts: GvizOptions = {}): Promise<Map<string, string>> {
   const resp = await fetchGviz(id, "SELECT * LIMIT 1", opts);
   const { cols = [] } = parseGvizTable(resp.text, resp);

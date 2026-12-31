@@ -39,10 +39,11 @@ interface UrlTab {
   gid: number;
 }
 
-/** The tab a Sheets URL points at. The `#` part is what the browser shows, so it wins over the query. */
 function parseUrlTab(url: string): UrlTab | undefined {
-  const m = url.match(/#(?:.*&)?gid=(\d+)/) ?? url.match(/[?&]gid=(\d+)/);
-  return m ? { spreadsheetId: parseSheetId(url), gid: Number(m[1]) } : undefined;
+  const shownInBrowser = url.match(/#(?:.*&)?gid=(\d+)/);
+  const inQuery = url.match(/[?&]gid=(\d+)/);
+  const gid = (shownInBrowser ?? inQuery)?.[1];
+  return gid === undefined ? undefined : { spreadsheetId: parseSheetId(url), gid: Number(gid) };
 }
 
 export interface ConnectOptions {

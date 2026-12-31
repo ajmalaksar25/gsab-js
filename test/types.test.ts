@@ -94,7 +94,6 @@ async function compileTimeApiTypes() {
   await db.upsert({ id: 1, name: "Ada" });
   // @ts-expect-error upsert requires the same typed insert shape
   await db.upsert({ id: "1", name: "Ada" });
-  // An upsert may leave out any field but the key: an existing row keeps what it has.
   await db.upsert({ id: 1, plan: "free" });
   await db.bulkUpsert([{ id: 1, plan: "free" }, { id: 2, age: null }]);
   // @ts-expect-error the key is required

@@ -33,7 +33,6 @@ async function apiFetch(auth: Credentials, url: string, opts: ApiOptions = {}): 
   const { text } = await fetchWithRetry(url, {
     ...retry,
     auth,
-    // Asked for on every request, so a write uses the token its own earlier read refreshed.
     token: requireToken(await auth.getToken()),
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : {},

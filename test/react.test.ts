@@ -371,7 +371,6 @@ test("useQuery({ enabled: false }) skips fetching", async () => {
   assert.equal(m.calls, 0);
 });
 
-/** An in-memory sheet that counts its reads, with the writes the hooks offer. */
 function writableSheet(initial: any[] = [{ id: 1 }]) {
   return {
     schema: { primaryKey: "id" },
@@ -485,7 +484,7 @@ test("a component that unmounts during its write still gets the result, and othe
     finish();
     assert.equal(((await pending) as any).id, 2);
   });
-  assert.equal(sheet.reads, reads + 1); // the sibling only
+  assert.equal(sheet.reads, reads + 1);
   assert.deepEqual(ids(sibling.current.rows), [1, 2]);
   assert.equal(writer.current.cache.running, false);
 });
@@ -510,7 +509,7 @@ test("a write during the first load is followed by a fresh read", async () => {
   const read = sheet.read.bind(sheet);
   let first = true;
   sheet.read = async () => {
-    const rows = await read(); // taken before the write below
+    const rows = await read();
     if (first) {
       first = false;
       await new Promise<void>((resolve) => (release = resolve));

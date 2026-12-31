@@ -1,4 +1,4 @@
-import { diffRows, rowKey } from "./diff";
+import { diffKeepingUnchanged, rowKey } from "./diff";
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -40,7 +40,6 @@ function waitForVisible(signal: AbortSignal): Promise<void> {
 }
 
 export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey extends string = string> {
-  /** The manager this cache reads through. */
   readonly manager: SheetManager<TRow, TInsert, TKey>;
   private interval: number;
   private filters?: Filters<TRow>;
@@ -158,7 +157,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
     const next = this._index(rows);
-    const { added, updated, removed } = diffRows(this.snapshot, next);
+    const { added, updated, removed } = diffKeepingUnchanged(this.snapshot, next);
     this._commit(next);
     for (const row of added) this._emit("insert", row);
     for (const [row, prev] of updated) this._emit("update", row, prev);

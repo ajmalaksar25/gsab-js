@@ -53,7 +53,7 @@ test("QueryBuilder generates injection-safe translated gviz SQL", () => {
     () => void db().select("name").where("id", "in", "123"),
     () => void db().select("name").where("id", "is_null", true),
     () => void db().select("name").where("id", "=", { bad: true }),
-    () => void db().select("name").where("name", "=", `5' 11"`), // gviz can't quote it
+    () => void db().select("name").where("name", "=", `5' 11"`),
     () => void db().select("name").limit(-1),
     () => void db().select("name").offset(true as any),
   ];
@@ -66,7 +66,7 @@ test("QueryBuilder runs through manager.query and returns rows", async () => {
     assert.equal(rows.length, 3);
     assert.deepEqual(gvizQueries(calls), ["SELECT * LIMIT 1", "SELECT A, B WHERE A = 1"]);
     calls.length = 0;
-    await db().select().limit(2).run(); // names no column, so needs no header lookup
+    await db().select().limit(2).run();
     assert.deepEqual(gvizQueries(calls), ["SELECT * LIMIT 2"]);
     assert.ok(db().select("id") instanceof QueryBuilder);
   });

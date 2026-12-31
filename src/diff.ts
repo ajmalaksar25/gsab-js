@@ -7,7 +7,6 @@ export function rowKey(record: Row, key: string | undefined, schema?: Schema): u
   return JSON.stringify(schema ? schema.fieldNames.map((n) => record[n]) : record);
 }
 
-/** Whether two values serialize to the same JSON, without serializing the parts that match. */
 export function sameJson(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if ((isPlainObject(a) && isPlainObject(b)) || (Array.isArray(a) && Array.isArray(b))) {
@@ -20,8 +19,7 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Compare two reads indexed by row key. In `next`, an unchanged row is replaced by its `previous` object. */
-export function diffRows<TRow extends Row>(
+export function diffKeepingUnchanged<TRow extends Row>(
   previous: ReadonlyMap<unknown, TRow>,
   next: Map<unknown, TRow>,
 ): { added: TRow[]; updated: [row: TRow, prev: TRow][]; removed: TRow[] } {

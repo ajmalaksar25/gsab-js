@@ -27,12 +27,10 @@ export interface TextResponse {
   redirected: boolean;
 }
 
-/** True for Google's transient quota 403s rather than real permission failures. */
 function isRateLimitError(text: string): boolean {
   return /ratelimitexceeded/i.test(text);
 }
 
-/** Fetch a URL and read its whole body, so a connection that breaks half-way is retried like any other. */
 export async function fetchWithRetry(url: string, opts: RetryFetchOptions = {}): Promise<TextResponse> {
   try {
     return await fetchWithBackoff(url, opts, opts.token);

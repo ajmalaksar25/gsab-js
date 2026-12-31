@@ -41,17 +41,16 @@ function anyOf(list: unknown[], type?: FieldTypeName): Test {
   return (v) => others.has(v) || structured.some((equals) => equals(v));
 }
 
-/** Each takes the operand once, as written in the filter, and returns the test to run on every cell. */
 const OPERATORS: Record<string, (operand: any, type?: FieldTypeName) => Test> = {
   $eq: (t, type) => equalTo(coerceValue(t, type)),
   $ne: (t, type) => not(equalTo(coerceValue(t, type))),
-  $gt: (t, type) => ordered(coerceValue(t, type), (v, x) => v > x),
-  $gte: (t, type) => ordered(coerceValue(t, type), (v, x) => v >= x),
-  $lt: (t, type) => ordered(coerceValue(t, type), (v, x) => v < x),
-  $lte: (t, type) => ordered(coerceValue(t, type), (v, x) => v <= x),
+  $gt: (t, type) => ifNeitherNull(coerceValue(t, type), (v, x) => v > x),
+  $gte: (t, type) => ifNeitherNull(coerceValue(t, type), (v, x) => v >= x),
+  $lt: (t, type) => ifNeitherNull(coerceValue(t, type), (v, x) => v < x),
+  $lte: (t, type) => ifNeitherNull(coerceValue(t, type), (v, x) => v <= x),
   $in: (t, type) => (Array.isArray(t) ? anyOf(t, type) : () => false),
   $nin: (t, type) => (Array.isArray(t) ? not(anyOf(t, type)) : () => false),
-  $contains: (t) => ordered(t == null ? null : String(t), (v, text) => String(v).includes(text)),
+  $contains: (t) => ifNeitherNull(t == null ? null : String(t), (v, text) => String(v).includes(text)),
   $regex: regexTest,
 };
 
@@ -59,8 +58,7 @@ function not(test: Test): Test {
   return (v) => !test(v);
 }
 
-/** Null on either side never matches. */
-function ordered(operand: any, compare: (value: any, operand: any) => boolean): Test {
+function ifNeitherNull(operand: any, compare: (value: any, operand: any) => boolean): Test {
   return (v) => v != null && operand != null && compare(v, operand);
 }
 
@@ -70,14 +68,12 @@ function isOperatorMap(cond: unknown): boolean {
   return keys.length > 0 && keys.every((k) => k.startsWith("$"));
 }
 
-/** False when nothing in the filter narrows the rows, as in `{}` or `{ $or: [{}] }`. */
 export function hasCondition(filters: object): boolean {
   return Object.entries(filters).some(
     ([field, cond]) => field !== "$or" || !Array.isArray(cond) || cond.every((f) => !isRecord(f) || hasCondition(f)),
   );
 }
 
-/** Every field name the filters use, including those inside `$or`. */
 export function filterFields(filters: object): string[] {
   return Object.entries(filters).flatMap(([field, cond]) => {
     if (field !== "$or") return [field];
@@ -85,8 +81,6 @@ export function filterFields(filters: object): string[] {
   });
 }
 
-/** Prepare the filters once and return the test for one row. A bad operator or pattern throws only
- *  when a row reaches it. */
 export function rowMatcher(filters: object, schema?: Schema): (record: Row) => boolean {
   const tests = Object.entries(filters).flatMap(([field, cond]): ((record: Row) => boolean)[] => {
     if (field === "$or") {
@@ -204,7 +198,6 @@ function canonicalUniqueValue(schema: Schema, field: string, value: unknown): st
   return JSON.stringify(coerceValue(value, schema.fields[field].type));
 }
 
-/** Which of the `wanted` canonical values the rows already hold in `field`. */
 function takenValues(schema: Schema, field: string, rows: readonly GridRow[], wanted: { has(canon: string): boolean }): Set<string> {
   const taken = new Set<string>();
   for (const { record } of rows) {

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { DuplicateKeyError, ValidationError } from "../src/errors.ts";
-import { PEOPLE_HEADERS, PEOPLE_MOCK, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { connect } from "../src/index.ts";
+import { cellBatches, PEOPLE_HEADERS, PEOPLE_MOCK, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
 
 const db = () => sheetFor(peopleSchema());
 
@@ -88,7 +89,6 @@ test("the first conflict in batch order is the one reported", async () => {
       { id: 8, name: "Eight", email: "grace@x" },
       { id: 9, name: "Nine", email: "linus2@x" },
     ];
-    // Inserts are checked before updates, and a clash inside the batch before one with the sheet.
     await assert.rejects(() => db().bulkUpsert(batch), { message: `Duplicate value for unique field 'email': "grace@x" already exists.` });
     batch[2].email = "linus@x";
     await assert.rejects(() => db().bulkUpsert(batch), {
@@ -98,5 +98,20 @@ test("the first conflict in batch order is the one reported", async () => {
       () => db().bulkInsert([{ id: 8, name: "A", email: "new@x" }, { id: 9, name: "B", email: "new@x" }, { id: 7, name: "C", email: "ada@x" }]),
       { message: `Duplicate value for unique field 'email': "new@x". Use upsert().` },
     );
+  });
+});
+
+test("cells are updated before rows are appended, which could move them", async () => {
+  await withSheets(PEOPLE_MOCK, async (calls) => {
+    await db().bulkUpsert([{ id: 9, name: "New", email: "new@x" }, { id: 1, name: "Ada L" }]);
+    const writes = calls.filter((c) => c.method === "POST").map((c) => (c.url.includes(":append") ? "append" : "update"));
+    assert.deepEqual(writes, ["update", "append"]);
+  });
+});
+
+test("a NaN key does not match a row whose key cell is blank", async () => {
+  await withSheets({ grid: [["id", "name"], ["", "no id"]] }, async (calls) => {
+    assert.equal(await connect({ spreadsheetId: "S", auth: { getToken: async () => "TOK" } }).sheet().upsert({ id: NaN, name: "New" }, { key: "id" }), "inserted");
+    assert.equal(cellBatches(calls).length, 0);
   });
 });

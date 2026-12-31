@@ -32,13 +32,12 @@ test("ensureTab writes the header of an existing blank tab and leaves a live one
 });
 
 test("a schema field missing from the live header gets a new column on the right", async () => {
-  // Reordered header, and a data column nobody labelled: neither may receive the new field.
   const grid = [["name", "id"], ["Ada", 1, "a loose note"]];
   await withSheets({ grid }, async (calls) => {
     assert.equal(await db().update({ id: 1 }, { plan: "pro" }), 1);
     assert.deepEqual(headerWrites(calls), [["'users'!D1:D1", ["plan"]]]);
     assert.deepEqual(cellBatches(calls)[0]!.body.data, [{ range: "'users'!D2", values: [["pro"]] }]);
-    assert.deepEqual(calls.map((c) => c.method), ["GET", "PUT", "POST"]); // the tab is read once
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "PUT", "POST"]);
   });
   await withSheets({ grid }, async (calls) => {
     assert.deepEqual(await db().bulkUpsert([{ id: 1, plan: "pro" }, { id: 2, name: "Linus" }]), { inserted: 1, updated: 1 });

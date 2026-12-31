@@ -93,7 +93,6 @@ function dateTime(value: Date): string {
 }
 
 type ColumnOf = (field: string) => string;
-/** One condition or sort term, rendered once the column letters are known. */
 type Clause = (column: ColumnOf) => string;
 
 /** A chainable gviz query builder bound to one schema-typed sheet. */
@@ -112,9 +111,10 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   private literal(field: string, value: unknown): string {
     const type = this.manager.schema?.fields[field]?.type;
-    const stored = (type === FieldType.DATE || type === FieldType.DATETIME) && (typeof value === "string" || value instanceof Date);
-    // gsab stores dates as ISO text, so compare as text; a gviz date literal never equals it.
-    return formatGvizLiteral(stored ? String(toCell(value, type)).replace(/^(\S{10}) /, "$1T") : value);
+    const storedAsIsoText = type === FieldType.DATE || type === FieldType.DATETIME;
+    if (!storedAsIsoText || !(typeof value === "string" || value instanceof Date)) return formatGvizLiteral(value);
+    const spaceBeforeTime = /^(\S{10}) /;
+    return formatGvizLiteral(String(toCell(value, type)).replace(spaceBeforeTime, "$1T"));
   }
 
   /** Add one ANDed condition. `is_null` and `is_not_null` take no value. */

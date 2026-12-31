@@ -138,3 +138,14 @@ test("schemaless writes go to the tab the reads use", async () => {
     assert.equal(hasCellWrite(calls), false);
   });
 });
+
+test("a schemaless write follows a tab renamed since the last write", async () => {
+  const tabs = [{ sheetId: 0, title: "old" }];
+  await withSheets({ tabs }, async (calls) => {
+    const db = new SheetConnection({ spreadsheetId: "S", auth: { getToken: async () => "TOK" } }).sheet();
+    await db.update({ id: "1" }, { plan: "x" });
+    tabs[0]!.title = "new";
+    await db.update({ id: "1" }, { plan: "y" });
+    assert.deepEqual(cellBatches(calls).map((c) => c.body.data[0].range), ["'old'!C2", "'new'!C2"]);
+  });
+});

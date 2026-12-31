@@ -18,7 +18,6 @@ const schema = () =>
   });
 
 test("insert() returns the stored row in the shape read() gives it back", async () => {
-  // The live tab has its columns in another order, one added by hand and one without a header.
   const headers = ["name", "id", "notes", "", "plan", "age", "active", "born", "seenAt", "meta"];
   await withSheets({ grid: [headers] }, async (calls) => {
     const row = await sheetFor(schema()).insert({
@@ -42,7 +41,6 @@ test("insert() returns the stored row in the shape read() gives it back", async 
     });
     assert.deepEqual(Object.keys(row), headers.filter(Boolean));
 
-    // What Google would answer for the cells just written.
     const cells = appendCalls(calls)[0]!.body.values[0] as unknown[];
     const labelled = headers.flatMap((h, i) => (h ? [[h, cells[i] === "" ? null : cells[i]] as const] : []));
     const gviz = gvizPayload(labelled.map(([h]) => h), [labelled.map(([, v]) => v)]);
@@ -55,7 +53,7 @@ test("insert() returns the stored row in the shape read() gives it back", async 
 test("insert() returns the row without extra requests, adding columns it needs", async () => {
   await withSheets({}, async (calls) => {
     assert.deepEqual(await sheetFor(userSchema()).insert({ id: 2, name: "Linus" }), { id: 2, name: "Linus", plan: "free" });
-    assert.equal(calls.length, 2); // the grid read and the append, as before
+    assert.equal(calls.length, 2);
   });
   await withSheets({ grid: [] }, async () => {
     assert.deepEqual(await sheetFor(userSchema()).insert({ id: 1, name: "Ada" }), { id: 1, name: "Ada", plan: "free" });
@@ -84,7 +82,6 @@ test("insert() returns what the validator makes of the stored row", async () => 
 });
 
 test("insert() still resolves when the validator rejects the row it has just written", async () => {
-  // Accepts the input once, then rejects: a throw here would invite a retry and a second row.
   let calls = 0;
   const validator: StandardSchemaV1<any, any> = {
     "~standard": {
@@ -122,7 +119,7 @@ test("a function default is called once per inserted row and only when the value
     assert.equal(n, 3);
     await db.update({ id: "a" }, { name: "Ada2" });
     await db.upsert({ id: "a", name: "Ada3" });
-    assert.equal(n, 3); // updates never take a default
+    assert.equal(n, 3);
     await db.upsert({ id: "new", name: "five" });
     assert.equal(n, 3);
   });

@@ -84,3 +84,14 @@ test("$in and $nin match objects by content and never match NaN", async () => {
     assert.equal(await count({ id: { $nin: 1 } }), 0);
   });
 });
+
+test("an empty string matches blank cells, whatever the column type", async () => {
+  const schema = makeSchema({ id: { type: "integer" }, name: { type: "string" }, active: { type: "boolean" } });
+  const rows = [[1, "ab", false], [2, null, null], [null, "c", true]];
+  await withSheets({ gvizText: gvizPayload(schema.fieldNames, rows) }, async () => {
+    const db = sheetFor(schema);
+    assert.deepEqual((await db.read({ name: "" })).map((r) => r.id), [2]);
+    assert.deepEqual((await db.read({ active: "" })).map((r) => r.id), [2]);
+    assert.deepEqual((await db.read({ id: "" })).map((r) => r.name), ["c"]);
+  });
+});

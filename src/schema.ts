@@ -30,7 +30,6 @@ export interface FieldDef {
   encrypted?: boolean;
 }
 
-/** A tab definition: a name plus ordered columns (JS preserves object key order). */
 export interface SchemaDef {
   name: string;
   fields: Record<string, FieldDef>;
@@ -93,7 +92,6 @@ export type InferRow<S> = S extends Schema<infer TRow, infer _TInsert> ? TRow : 
 /** The accepted insert/update row type carried by a Schema returned from defineSchema(). */
 export type InferInsert<S> = S extends Schema<infer _TRow, infer TInsert> ? TInsert : Record<string, unknown>;
 
-/** The name of the primary-key field carried by a Schema returned from defineSchema(). */
 export type InferKey<S> = S extends Schema<infer _TRow, infer _TInsert, infer TKey> ? TKey : string;
 
 type PrimaryKeyOf<TFields> = {

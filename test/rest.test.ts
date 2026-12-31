@@ -114,7 +114,6 @@ test("a write uses the token its own earlier read refreshed", async () => {
   });
 });
 
-/** A response whose headers arrive but whose body never ends, unless the request is aborted. */
 const stalled = (_: string, init: RequestInit) =>
   new Response(
     new ReadableStream({

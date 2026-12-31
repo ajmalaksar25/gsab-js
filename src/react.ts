@@ -15,7 +15,6 @@ export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TR
   enabled?: boolean;
 }
 
-/** The manager's writes. Each one that succeeds re-reads the mounted hooks on the same manager. */
 type SheetWrites<T extends Row, TInsert extends Row, TKey extends string> = Pick<
   SheetManager<T, TInsert, TKey>,
   "insert" | "update" | "upsert" | "delete"
@@ -23,9 +22,9 @@ type SheetWrites<T extends Row, TInsert extends Row, TKey extends string> = Pick
 
 export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any, TKey extends string = string>
   extends SheetWrites<T, TInsert, TKey> {
-  /** Current rows (empty until the first snapshot loads). */
+  /** Current rows: `initialData`, or none, until the first read. */
   rows: T[];
-  /** True until the initial snapshot has loaded. */
+  /** True until the first read succeeds or fails; false from the start with `initialData` or `enabled: false`. */
   loading: boolean;
   /** Last poll error; cleared by the next successful poll or manual retry. */
   error: unknown;
@@ -37,20 +36,17 @@ export interface UseSheetResult<T extends Row = Row, TInsert extends Row = any, 
 
 type State<TRow extends Row = Row> = { rows: TRow[]; loading: boolean; error: unknown };
 
-// The refresh of every mounted query, by the manager it reads.
-const mounted = new WeakMap<object, Set<() => Promise<void>>>();
+const refreshersByManager = new WeakMap<object, Set<() => Promise<void>>>();
 
 function onWrite(manager: object, refresh: () => Promise<void>): () => void {
-  const queries = mounted.get(manager) ?? new Set();
-  mounted.set(manager, queries.add(refresh));
+  const queries = refreshersByManager.get(manager) ?? new Set();
+  refreshersByManager.set(manager, queries.add(refresh));
   return () => void queries.delete(refresh);
 }
 
-/** Pass a write's result or error on, re-reading the queries once it has succeeded. */
 async function refreshAfter<R>(manager: object, write: Promise<R>): Promise<R> {
   const result = await write;
-  // Not awaited: the write is done, and each query reports its own read errors.
-  for (const refresh of mounted.get(manager) ?? []) void refresh();
+  for (const refresh of refreshersByManager.get(manager) ?? []) void refresh();
   return result;
 }
 
@@ -255,7 +251,6 @@ export function useQuery<TRow extends Row = Row>(
     update({ loading: true, error: undefined });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
-    // Wait for each answer: a query slower than the interval would be superseded every time.
     const poll = async () => {
       await refresh();
       if (!stopped && interval > 0) timer = setTimeout(poll, interval);
