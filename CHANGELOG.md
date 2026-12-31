@@ -7,7 +7,7 @@ Faster filters and bulk writes, fewer React renders, and fixes for reads that us
 ### Breaking: a link to a tab now opens that tab
 
 - **Without a schema** — `connect(".../edit#gid=123").sheet()` now reads **and writes** the tab the link points at. It used to be the first tab. This covers `read()`, `query()`, every write, `ensureTab()` and `csvUrl`.
-- **A tab that no longer exists** — writes through a link to a deleted tab throw `NotFoundError`. They used to go to the first tab.
+- **A tab that no longer exists** — writes through a link to a deleted tab throw `NotFoundError`. They used to go to the first tab. Reads still show the first tab, because Google returns it without an error.
 - **No change** — a schema's name still picks the tab, and a plain id or a link without a `gid` still means the first tab. To keep the old behaviour, remove the `gid` from the link.
 
 ### Speed and memory
