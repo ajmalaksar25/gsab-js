@@ -450,3 +450,20 @@ test("start() during a poll that recovers the first read does not read or fire r
   assert.deepEqual(cache.all(), [{ id: 1 }]);
   assert.deepEqual(events, ["ready", "sync"]);
 });
+
+test("a stopped load that fails late leaves the newer poll loop alone", async () => {
+  const fails: Array<(e: Error) => void> = [];
+  const { manager, cache } = make([{ id: 1 }]);
+  const online = manager.read;
+  manager.read = () => new Promise((_, reject) => fails.push(reject));
+  const first = cache.start();
+  cache.stop();
+  manager.read = online;
+  await cache.start();
+  const task = (cache as any).task;
+  assert.ok(task);
+  fails[0]!(new Error("late"));
+  await assert.rejects(() => first, /late/);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((cache as any).task, task);
+});

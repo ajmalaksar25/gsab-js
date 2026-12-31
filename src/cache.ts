@@ -101,12 +101,13 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
     }
   }
 
-  /** Current cached rows (from the last poll). */
+  /** Current cached rows (from the last poll). Treat them as read-only: an unchanged row stays the
+   *  same object between polls. */
   all(): TRow[] {
     return [...this.snapshot.values()];
   }
 
-  /** The cached row for a key value, or undefined. */
+  /** The cached row for a key value, or undefined. Treat it as read-only, like the rows of `all()`. */
   get(key: unknown): TRow | undefined {
     return this.snapshot.get(key);
   }
@@ -218,17 +219,18 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
     try {
       if (this.readyDue) await this._track(load());
     } catch (e) {
-      this._poll(controller.signal);
+      this._poll(controller);
       throw e;
     }
     if (superseded()) return this;
     if (this.readyDue) this._emitReady();
-    this._poll(controller.signal);
+    this._poll(controller);
     return this;
   }
 
-  private _poll(signal: AbortSignal): void {
-    const task = this._loop(signal).finally(() => {
+  private _poll(controller: AbortController): void {
+    if (this.controller !== controller) return;
+    const task = this._loop(controller.signal).finally(() => {
       if (this.task === task) this.task = undefined;
     });
     this.task = task;
