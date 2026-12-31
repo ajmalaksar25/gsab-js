@@ -4,6 +4,12 @@
 
 Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.
 
+### Breaking: a link to a tab now opens that tab
+
+- **Without a schema** — `connect(".../edit#gid=123").sheet()` now reads **and writes** the tab the link points at. It used to be the first tab. This covers `read()`, `query()`, every write, `ensureTab()` and `csvUrl`.
+- **A tab that no longer exists** — writes through a link to a deleted tab throw `NotFoundError`. They used to go to the first tab.
+- **No change** — a schema's name still picks the tab, and a plain id or a link without a `gid` still means the first tab. To keep the old behaviour, remove the `gid` from the link.
+
 ### Speed and memory
 
 - **`bulkUpsert()` and unique fields** — unique values are checked in one pass. 500 records into 20,000 rows take about 23 ms of work instead of 1.4 s, and 2,000 take 30 ms instead of 5.8 s. The requests are the same.
@@ -13,7 +19,7 @@ Faster filters and bulk writes, fewer React renders, and fixes for reads that us
 
 ### Cache and React
 
-- **Unchanged rows** — a poll or `refresh()` keeps the same object for every row that did not change, in the cache, the hooks and `watch()`.
+- **Unchanged rows** — a poll or `refresh()` keeps the same object for every row that did not change, in the cache, the hooks and `watch()`. Treat rows from the cache as read-only: the same object is handed out again after every poll.
 - **Fewer renders** — `useSheet()` and `useQuery()` render only when the answer changed.
 - **A failed first read** — `cache.start()` still rejects and `useSheet()` still sets `error`, but polling goes on, and the first read that succeeds fires `ready`. Before, polling ended and the page stayed empty until a reload. `cache.running` is now true after such a failure, and `stop()` ends the polling. Calling `start()` again reads at once.
 - **`useSheet()`** — follows rows that only changed places in the sheet.
@@ -21,8 +27,8 @@ Faster filters and bulk writes, fewer React renders, and fixes for reads that us
 
 ### Reads and connections
 
-- **`gid` in a URL** — with no schema, `connect(".../edit#gid=123").sheet()` uses that tab for reads, queries, `csvUrl` and writes. Before, it silently used the first tab. A schema's name still wins, and a plain id or a URL without a `gid` still means the first tab.
 - **Other Google files** — the URL of a Google document, presentation, form or drawing throws `ValidationError`.
+- **`ensureTab()` without a schema** — returns the tab that reads and writes use. Before, it looked for "Sheet1" and added one when there was none.
 - **Broken downloads** — a response that breaks or stalls after its headers is retried, and the timeout and abort signal cover it. It ends in `ConnectionError`.
 - **Sorting** — `1` and `"1"` sort as equals, so the next sort field decides their order.
 
@@ -32,7 +38,7 @@ Faster filters and bulk writes, fewer React renders, and fixes for reads that us
 
 ### Types
 
-- **`upsert()`, `bulkUpsert()` and `useSheet().upsert`** — accept a record with only the key and the fields to change, as they already did at runtime.
+- **`upsert()`, `bulkUpsert()` and `useSheet().upsert`** — accept a record with only the key and the fields to change, as they already did at runtime. `UpsertInput` and `InferKey` are exported.
 
 ## 0.4.0 — 2026-12-26
 
