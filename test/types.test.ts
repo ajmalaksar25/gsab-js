@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { connect, createCache, defineSchema, Schema, withValidator } from "../src/index.ts";
-import type { InferInsert, InferRow, StandardSchemaV1 } from "../src/index.ts";
+import type { InferInsert, InferKey, InferRow, StandardSchemaV1, UpsertInput } from "../src/index.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -27,6 +27,10 @@ const users = defineSchema({
 type UsersRow = InferRow<typeof users>;
 type UsersInsert = InferInsert<typeof users>;
 
+const _keyIsId: Assert<Equal<InferKey<typeof users>, "id">> = true;
+void _keyIsId;
+const _onlyTheKey: UpsertInput<UsersInsert, InferKey<typeof users>> = { id: 1 };
+void _onlyTheKey;
 type _IdIsNumber = Assert<Equal<UsersRow["id"], number>>;
 type _NameIsString = Assert<Equal<UsersRow["name"], string>>;
 type _DefaultedPlanIsString = Assert<Equal<UsersRow["plan"], string>>;

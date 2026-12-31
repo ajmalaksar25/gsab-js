@@ -10,7 +10,7 @@ export type {
   ServiceAccountKey,
 } from "./auth";
 export { SheetManager, withValidator } from "./manager";
-export type { ChangeSet, WatchOptions, ReadOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions } from "./manager";
+export type { ChangeSet, WatchOptions, ReadOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions, UpsertInput } from "./manager";
 export { SheetCache, createCache } from "./cache";
 export type { CacheOptions, CacheEvent } from "./cache";
 export { Schema, FieldType, normalizeSchema, defineSchema } from "./schema";
@@ -33,6 +33,7 @@ export type {
   FieldTypeName,
   InferRow,
   InferInsert,
+  InferKey,
   InferRowFields,
   InferInsertFields,
 } from "./schema";
