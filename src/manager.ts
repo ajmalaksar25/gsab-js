@@ -125,6 +125,9 @@ const FIRST_DATA_ROW = 2;
 const MAX_SHEET_ROWS = 10_000_000;
 
 const UNLABELED_COLUMN = "";
+const DEFAULT_TAB = "Sheet1";
+
+type TabProperties = { sheetId?: number; title?: string };
 
 type CellWrite = { range: string; values: WrittenCell[][] };
 
@@ -188,7 +191,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private get _tab(): string {
-    return this.schema?.name ?? this._schemalessTab ?? "Sheet1";
+    return this.schema?.name ?? this._schemalessTab ?? DEFAULT_TAB;
+  }
+
+  private get _newTabTitle(): string {
+    return this.schema?.name ?? DEFAULT_TAB;
   }
 
   private get _urlGid(): number | undefined {
@@ -196,14 +203,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     return urlTab?.spreadsheetId === spreadsheetId ? urlTab.gid : undefined;
   }
 
-  private get _gidKey(): string {
-    return `${this._id}::${this._tab}`;
+  private _gidKey(tab = this._tab): string {
+    return `${this._id}::${tab}`;
   }
 
   /** Properties for a new tab. Sheets defaults to 26 columns, too few for a schema beyond Z. */
   private get _newTab(): object {
     const columnCount = Math.max(26, (this.schema?.fieldNames.length ?? 0) + 2);
-    return { title: this._tab, gridProperties: { columnCount } };
+    return { title: this._newTabTitle, gridProperties: { columnCount } };
   }
 
   private _range(cells?: string): string {
@@ -436,7 +443,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _grid(range?: "1:1"): Promise<Grid<TRow>> {
-    if (!this.schema) this._schemalessTab = await this._findSchemalessTab();
+    if (!this.schema) this._schemalessTab = (await this._findSchemalessTab())?.title;
     const res = await this._sheets(
       this._valuesUrl(this._range(range), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
     );
@@ -461,33 +468,33 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     return [...grid.headers, ...Array(start - grid.headers.length).fill(UNLABELED_COLUMN), ...missing];
   }
 
-  private async _findSchemalessTab(): Promise<string | undefined> {
+  private async _findSchemalessTab(): Promise<TabProperties | undefined> {
     const tabs = await this._tabs();
     const gid = this._urlGid;
-    if (gid === undefined) return tabs[0]?.title;
+    if (gid === undefined) return tabs[0];
     const tab = tabs.find((t) => t.sheetId === gid);
-    if (tab) return tab.title;
+    if (tab) return tab;
     throw new NotFoundError(`The spreadsheet has no tab with the URL's gid ${gid}. Open the tab and copy its URL again.`);
   }
 
-  private async _tabs(): Promise<{ sheetId?: number; title?: string }[]> {
+  private async _tabs(): Promise<TabProperties[]> {
     const meta = await this._sheets(`/${this._id}?fields=sheets.properties(sheetId,title)`);
     return (meta.sheets || []).map((s: { properties?: object }) => s.properties ?? {});
   }
 
-  private async _lookupTab(): Promise<{ gid?: number; titles: string[] }> {
+  private async _lookupTab(tab = this._tab): Promise<{ gid?: number; titles: string[] }> {
     const tabs = await this._tabs();
-    const gid = tabs.find((t) => t.title === this._tab)?.sheetId;
-    if (gid === undefined) this._gidCache.delete(this._gidKey);
-    else this._gidCache.set(this._gidKey, gid);
+    const gid = tabs.find((t) => t.title === tab)?.sheetId;
+    if (gid === undefined) this._gidCache.delete(this._gidKey(tab));
+    else this._gidCache.set(this._gidKey(tab), gid);
     return { gid, titles: tabs.flatMap((t) => (t.title ? [t.title] : [])) };
   }
 
-  private async _liveSheetGid(): Promise<number> {
-    const { gid, titles } = await this._lookupTab();
+  private async _liveSheetGid(tab = this._tab): Promise<number> {
+    const { gid, titles } = await this._lookupTab(tab);
     if (gid !== undefined) return gid;
     throw new NotFoundError(
-      `Tab '${this._tab}' not found in the spreadsheet (available tabs: ${titles.join(", ") || "(none)"}). ` +
+      `Tab '${tab}' not found in the spreadsheet (available tabs: ${titles.join(", ") || "(none)"}). ` +
         "Check the schema name — the operation needs the exact tab.",
     );
   }
@@ -534,7 +541,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   /** Create the spreadsheet (tab named after the schema) and write its header row. Returns the id. */
   async createSheet(title: string): Promise<string> {
     this.policy.ensureWritable("create_sheet");
-    this._schemalessTab = undefined;
     const res = await this._sheets("", {
       method: "POST",
       body: { properties: { title }, sheets: [{ properties: this._newTab }] },
@@ -542,8 +548,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     this.connection.spreadsheetId = res.spreadsheetId;
     this._createdIds.add(res.spreadsheetId);
     this._gidCache.clear();
+    this._schemalessTab = DEFAULT_TAB;
     const createdTabId = res.sheets?.[0]?.properties?.sheetId;
-    if (createdTabId !== undefined) this._gidCache.set(this._gidKey, createdTabId);
+    if (createdTabId !== undefined) this._gidCache.set(this._gidKey(), createdTabId);
     await this._writeHeaders();
     this.policy.emit({ op: "create_sheet", sheet_id: res.spreadsheetId, title });
     return res.spreadsheetId;
@@ -737,12 +744,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _addTab(): Promise<number> {
+    const tab = this._newTabTitle;
     const res = await this._batchUpdate([{ addSheet: { properties: this._newTab } }]);
     let gid: number | undefined = res.replies?.[0]?.addSheet?.properties?.sheetId;
-    if (gid !== undefined) this._gidCache.set(this._gidKey, gid);
+    if (gid !== undefined) this._gidCache.set(this._gidKey(tab), gid);
     await this._writeHeaders();
-    gid ??= await this._liveSheetGid();
-    this.policy.emit({ op: "create_tab", sheet_id: this._id, tab: this._tab, tab_id: gid });
+    gid ??= await this._liveSheetGid(tab);
+    this.policy.emit({ op: "create_tab", sheet_id: this._id, tab, tab_id: gid });
     return gid;
   }
 
@@ -757,7 +765,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
    *  the numeric tab sheetId either way. */
   async ensureTab(): Promise<number> {
     this._ensureWritable("create_tab");
-    const cached = this._gidCache.get(this._gidKey);
+    if (!this.schema) return (await this._findSchemalessTab())?.sheetId ?? this._addTab();
+    const cached = this._gidCache.get(this._gidKey());
     if (cached !== undefined) return cached;
     const { gid } = await this._lookupTab();
     if (gid === undefined) return this._addTab();
@@ -826,7 +835,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
    *  manager has resolved it (so multi-tab spreadsheets export this tab, not the first). */
   get csvUrl(): string {
     this._requireSheet();
-    const gid = this._gidCache.get(this._gidKey) ?? (this.schema ? undefined : this._urlGid);
+    const resolved = this.schema || this._schemalessTab ? this._gidCache.get(this._gidKey()) : undefined;
+    const gid = this.schema ? resolved : (this._urlGid ?? resolved);
     return `https://docs.google.com/spreadsheets/d/${this._id}/export?format=csv` +
       (gid !== undefined ? `&gid=${gid}` : "");
   }

@@ -14,6 +14,7 @@ import {
 } from "../src/errors.ts";
 import { Schema } from "../src/schema.ts";
 import { cellBatches, hasCellWrite, withSheets } from "./helpers.ts";
+import type { Call } from "./helpers.ts";
 
 test("Schema rejects encrypted fields instead of silently writing plaintext", () => {
   assert.throws(
@@ -148,4 +149,73 @@ test("a schemaless write follows a tab renamed since the last write", async () =
     await db.update({ id: "1" }, { plan: "y" });
     assert.deepEqual(cellBatches(calls).map((c) => c.body.data[0].range), ["'old'!C2", "'new'!C2"]);
   });
+});
+
+const schemaless = (suffix: string) =>
+  new SheetConnection({ url: `https://docs.google.com/spreadsheets/d/1abc/edit${suffix}`, auth: { getToken: async () => "TOK" } }).sheet();
+const added = (calls: Call[]) => calls.flatMap((c) => c.body?.requests ?? []).filter((r: any) => r.addSheet);
+
+test("ensureTab() without a schema finds the tab reads and writes use, and adds none", async () => {
+  const orders = { sheetId: 200, title: "Orders" };
+  for (const first of [{ sheetId: 100, title: "Users" }, { sheetId: 0, title: "Sheet1" }]) {
+    await withSheets({ tabs: [first, orders] }, async (calls) => {
+      assert.equal(await schemaless("#gid=200").ensureTab(), 200);
+      assert.equal(await schemaless("").ensureTab(), first.sheetId);
+      await assert.rejects(() => schemaless("#gid=9").ensureTab(), NotFoundError);
+      assert.deepEqual(added(calls), []);
+    });
+  }
+});
+
+test("addTab() without a schema adds Sheet1 and leaves reads, writes and csvUrl on their tab", async () => {
+  const tabs = [{ sheetId: 100, title: "Users" }, { sheetId: 200, title: "Orders" }];
+  for (const [suffix, csvGid, title] of [["#gid=200", "&gid=200", "Orders"], ["", "", "Users"]] as const) {
+    await withSheets({ tabs }, async (calls) => {
+      const db = schemaless(suffix);
+      assert.equal(await db.addTab(), 77);
+      assert.ok(db.csvUrl.endsWith(`format=csv${csvGid}`), db.csvUrl);
+      await db.update({ id: "1" }, { plan: "x" });
+      assert.equal(cellBatches(calls)[0]!.body.data[0].range, `'${title}'!C2`);
+      await db.addTab();
+      assert.deepEqual(added(calls).map((r: any) => r.addSheet.properties.title), ["Sheet1", "Sheet1"]);
+    });
+  }
+});
+
+test("delete() and the deleteSheet() fallback work on the URL's tab", async () => {
+  const tabs = [{ sheetId: 100, title: "Users" }, { sheetId: 200, title: "Orders" }];
+  await withSheets({ tabs, driveDeleteStatus: 403 }, async (calls) => {
+    assert.equal(await schemaless("#gid=200").delete({ id: "1" }), 1);
+    const [{ deleteDimension }] = calls.flatMap((c) => c.body?.requests ?? []);
+    assert.equal(deleteDimension.range.sheetId, 200);
+    await schemaless("#gid=200").deleteSheet({ confirm: true });
+    assert.match(decodeURIComponent(calls.find((c) => c.url.includes(":clear"))!.url), /'Orders'!A2:C/);
+  });
+});
+
+test("only a whole gid is read from a URL, from its query or its hash, and sheet= wins over it", () => {
+  const gidOf = (suffix: string) => new SheetConnection(`https://docs.google.com/spreadsheets/d/1abc/${suffix}`).urlTab?.gid;
+  const cases: Array<[string, number | undefined]> = [
+    ["edit?foo=1#a?gid=999", undefined],
+    ["edit#gid=123abc", undefined],
+    ["edit?gid=123abc", undefined],
+    ["edit?gid=", undefined],
+    ["gviz/tq?tq=select&sheet=Orders&gid=999", undefined],
+    ["gviz/tq?tq=select&gid=999&sheet=Orders", undefined],
+    ["gviz/tq?tq=select&gid=999", 999],
+    ["edit?gid=5#gid=abc", 5],
+    ["edit?gid=5#gid=6", 6],
+    ["edit?usp=sharing&gid=5", 5],
+    ["edit#range=A1&gid=5", 5],
+    ["edit#gid=5#x", 5],
+    ["edit#gid=0", 0],
+  ];
+  for (const [suffix, gid] of cases) assert.equal(gidOf(suffix), gid, suffix);
+});
+
+test("the URL of another kind of Google file is refused for a Workspace domain and in any letter case", () => {
+  for (const path of ["a/example.com/document", "a/example.com/presentation", "a/example.com/forms", "a/example.com/drawings", "Document"]) {
+    assert.throws(() => parseSheetId(`https://Docs.Google.com/${path}/d/1abc/edit`), /not a spreadsheet/, path);
+  }
+  assert.equal(parseSheetId("https://docs.google.com/a/example.com/spreadsheets/d/1abc/edit"), "1abc");
 });

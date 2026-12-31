@@ -20,9 +20,9 @@ export const PUBLIC: Credentials = { getToken: async () => null };
 
 /** Pull a spreadsheet id out of a full Google Sheets URL, or pass an id straight through. */
 export function parseSheetId(urlOrId: string): string {
-  const other = urlOrId.match(/docs\.google\.com\/(document|presentation|forms|drawings)\//);
+  const other = urlOrId.match(/docs\.google\.com\/(?:a\/[^/]+\/)?(document|presentation|forms|drawings)\//i);
   if (other) {
-    throw new ValidationError(`This URL opens a Google ${other[1]} file, not a spreadsheet: ${JSON.stringify(urlOrId)}.`);
+    throw new ValidationError(`This URL opens a Google ${other[1].toLowerCase()} file, not a spreadsheet: ${JSON.stringify(urlOrId)}.`);
   }
   const m = urlOrId.match(/\/d\/([^/?#]+)/);
   const id = m ? m[1] : urlOrId;
@@ -40,10 +40,12 @@ interface UrlTab {
 }
 
 function parseUrlTab(url: string): UrlTab | undefined {
-  const shownInBrowser = url.match(/#(?:.*&)?gid=(\d+)/);
-  const inQuery = url.match(/[?&]gid=(\d+)/);
-  const gid = (shownInBrowser ?? inQuery)?.[1];
-  return gid === undefined ? undefined : { spreadsheetId: parseSheetId(url), gid: Number(gid) };
+  const [address, hash] = url.split("#");
+  const inQuery = new URLSearchParams(address.split("?")[1]);
+  const shownInBrowser = new URLSearchParams(hash);
+  if (inQuery.get("sheet") || shownInBrowser.get("sheet")) return undefined;
+  const gid = [shownInBrowser.get("gid"), inQuery.get("gid")].find((value) => value && /^\d+$/.test(value));
+  return gid ? { spreadsheetId: parseSheetId(url), gid: Number(gid) } : undefined;
 }
 
 export interface ConnectOptions {

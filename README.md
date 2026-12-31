@@ -40,7 +40,7 @@ for await (const change of db.watch({ interval: 2000 })) {
 }
 ```
 
-Without a schema, `.sheet()` opens the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
+Without a schema, `.sheet()` reads and writes the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
 there is none. A schema's name always wins over the `gid`.
 
 Filter operators: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$contains`,
