@@ -1,3 +1,4 @@
+import { diffRows, rowKey } from "./diff";
 import { sleep } from "./util";
 import type { ChangeSet, Filters, Row, SheetManager } from "./manager";
 
@@ -62,10 +63,6 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
     this.key = opts.key ?? manager.schema?.primaryKey ?? undefined;
   }
 
-  private _k(row: TRow): unknown {
-    return this.key ? row[this.key] : JSON.stringify(row);
-  }
-
   private _commit(next: Map<unknown, TRow>): void {
     this.snapshot = next;
     this._loaded = true;
@@ -73,7 +70,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
   }
 
   private _index(rows: TRow[]): Map<unknown, TRow> {
-    return new Map(rows.map((r) => [this._k(r), r]));
+    return new Map(rows.map((r) => [rowKey(r, this.key), r]));
   }
 
   /** Subscribe to insert/update/delete/change/ready/sync/error events. */
@@ -161,17 +158,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any> {
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
     const next = this._index(rows);
-    const added: TRow[] = [];
-    const updated: [TRow, TRow | undefined][] = [];
-    const removed: TRow[] = [];
-    for (const [k, row] of next) {
-      const prev = this.snapshot.get(k);
-      if (prev === undefined) added.push(row);
-      else if (JSON.stringify(row) !== JSON.stringify(prev)) updated.push([row, prev]);
-    }
-    for (const [k, row] of this.snapshot) {
-      if (!next.has(k)) removed.push(row);
-    }
+    const { added, updated, removed } = diffRows(this.snapshot, next);
     this._commit(next);
     for (const row of added) this._emit("insert", row);
     for (const [row, prev] of updated) this._emit("update", row, prev);

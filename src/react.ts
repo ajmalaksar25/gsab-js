@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { SheetCache, createCache } from "./cache";
 import type { CacheOptions } from "./cache";
+import { sameJson } from "./diff";
 import type { Row, SheetManager } from "./manager";
 
 export interface UseSheetOptions<TRow extends Row = Row> extends CacheOptions<TRow> {
@@ -83,6 +84,10 @@ function serializeForDeps(v: unknown): string {
   return JSON.stringify(v) ?? "undefined";
 }
 
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((item, i) => item === b[i]);
+}
+
 type StoreConfig<TRow extends Row> = Pick<UseSheetOptions<TRow>, "interval" | "key" | "filters" | "initialData"> & {
   enabled: boolean;
 };
@@ -110,7 +115,10 @@ function makeStore<TRow extends Row>(
   let attachGeneration = 0;
 
   const set = (patch: Partial<State<TRow>>) => {
-    state = { ...state, ...patch };
+    const next = { ...state, ...patch };
+    if (sameItems(next.rows, state.rows)) next.rows = state.rows;
+    if (next.rows === state.rows && next.loading === state.loading && next.error === state.error) return;
+    state = next;
     for (const onChange of listeners) onChange();
   };
 
@@ -135,10 +143,7 @@ function makeStore<TRow extends Row>(
     offs.push(
       onWrite(cache.manager, refresh),
       cache.on("ready", (rows) => set({ rows, loading: false, error: undefined })),
-      cache.on("change", () => set({ rows: cache.all(), error: undefined })),
-      cache.on("sync", () => {
-        if (state.error !== undefined) set({ error: undefined });
-      }),
+      cache.on("sync", () => set({ rows: cache.all(), error: undefined })),
       cache.on("error", (error) => set({ error })),
     );
     if (cache.loaded) set({ rows: cache.all(), loading: false });
@@ -185,7 +190,7 @@ export function useSheet<T extends Row = Row, TInsert extends Row = any>(
 ): UseSheetResult<T, TInsert> {
   const { interval, key, filters, initialData, enabled = true } = opts;
   const filtersKey = serializeForDeps(filters ?? null);
-  const initialDataKey = serializeForDeps(initialData ?? null);
+  const initialDataKey = useMemo(() => serializeForDeps(initialData ?? null), [initialData]);
   const store = useMemo(
     () => makeStore(source, { interval, key, filters, initialData, enabled: enabled !== false }),
     [source, interval, key, enabled, filtersKey, initialDataKey],
@@ -228,32 +233,37 @@ export function useQuery<TRow extends Row = Row>(
 ): UseQueryResult<TRow> {
   const { interval = 2000, enabled = true } = opts;
   const request = useRef(0);
-  const [state, setState] = useState<{ rows: TRow[]; loading: boolean; error: unknown }>(() => ({
+  const [state, setState] = useState<State<TRow>>(() => ({
     rows: opts.initialData ?? [],
     loading: enabled && opts.initialData === undefined,
     error: undefined,
   }));
+  const latest = useRef(state);
+  const update = useCallback((patch: Partial<State<TRow>>) => {
+    setState((latest.current = { ...latest.current, ...patch }));
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!enabled) return;
     const id = ++request.current;
     try {
       const rows = (await manager.query(sql)) as TRow[];
-      if (id === request.current) setState({ rows, loading: false, error: undefined });
+      if (id !== request.current) return;
+      const shown = latest.current;
+      if (!shown.loading && shown.error === undefined && sameJson(rows, shown.rows)) return;
+      update({ rows, loading: false, error: undefined });
     } catch (error) {
-      if (id === request.current) {
-        setState((prev) => ({ ...prev, loading: false, error }));
-      }
+      if (id === request.current) update({ loading: false, error });
     }
-  }, [manager, sql, enabled]);
+  }, [manager, sql, enabled, update]);
 
   useEffect(() => {
     if (!enabled) {
       request.current += 1;
-      setState((prev) => ({ ...prev, loading: false }));
+      update({ loading: false });
       return;
     }
-    setState((prev) => ({ ...prev, loading: true, error: undefined }));
+    update({ loading: true, error: undefined });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     // Wait for each answer: a query slower than the interval would be superseded every time.
@@ -269,7 +279,7 @@ export function useQuery<TRow extends Row = Row>(
       request.current += 1;
       clearTimeout(timer);
     };
-  }, [manager, sql, interval, enabled, refresh]);
+  }, [manager, sql, interval, enabled, refresh, update]);
 
   return { rows: state.rows, loading: state.loading, error: state.error, refresh };
 }

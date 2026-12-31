@@ -533,3 +533,29 @@ test("useSheet() keeps working under StrictMode after a write", async () => {
   assert.equal(sheet.reads, reads + 1);
   assert.deepEqual(ids(hook.current.rows), [1, 2]);
 });
+
+test("useSheet() follows rows that only changed places", async () => {
+  const m = fakeManager([{ id: 1 }, { id: 2 }]);
+  const hook = sheetHook(m);
+  await flush();
+  m.rows = [{ id: 2 }, { id: 1 }];
+  await act(async () => hook.current.cache.refresh());
+  assert.deepEqual(ids(hook.current.rows), [2, 1]);
+});
+
+test("a read that finds nothing new keeps the rows and does not render", async () => {
+  let renders = 0;
+  const m = { ...fakeManager([{ id: 1, tags: ["a"] }]), read: async () => [{ id: 1, tags: ["a"] }] };
+  const sheet = renderHook<UseSheetResult>(() => (renders++, useSheet(m, { key: "id", interval: 60_000 })));
+  await flush();
+  const q = { query: m.read } as any;
+  const query = renderHook(() => (renders++, useQuery(q, "SELECT A", { interval: 60_000 })));
+  await flush();
+  const before = { renders, sheet: sheet.current.rows, query: query.current.rows };
+  await refresh(sheet);
+  await refresh(query);
+  assert.deepEqual(before.query, [{ id: 1, tags: ["a"] }]);
+  assert.equal(renders, before.renders);
+  assert.equal(sheet.current.rows, before.sheet);
+  assert.equal(query.current.rows, before.query);
+});

@@ -335,3 +335,41 @@ test("start after a successful start is a no-op and does not spawn a second poll
   assert.equal((cache as any).task, task);
   assert.equal(reads.count, 1);
 });
+
+test("a refresh keeps the object of every row that did not change", async () => {
+  const sheet = () => [{ id: 1, meta: { a: [1] } }, { id: 2, meta: { a: [2] } }];
+  const { manager, cache } = make(sheet());
+  await cache.start();
+  const [first, second] = cache.all();
+  manager.rows = sheet();
+  manager.rows[1].meta.a = [3];
+  await cache.refresh();
+  assert.equal(cache.get(1), first);
+  assert.notEqual(cache.get(2), second);
+  assert.deepEqual(cache.get(2), { id: 2, meta: { a: [3] } });
+});
+
+test("a refresh repairs a cached row the caller changed in place", async () => {
+  const { manager, cache } = make([{ id: 1, name: "Ada" }]);
+  await cache.start();
+  (cache.get(1) as any).name = "edited locally";
+  manager.rows = [{ id: 1, name: "Ada" }];
+  await cache.refresh();
+  assert.deepEqual(cache.all(), [{ id: 1, name: "Ada" }]);
+});
+
+test("rows are compared by the JSON they serialize to", async () => {
+  const seen = new Date("2024-01-01T00:00:00Z");
+  const { manager, cache } = make([{ id: 1, seen, n: Number.NaN }]);
+  const updates: any[] = [];
+  cache.on("update", (row) => updates.push(row));
+  await cache.start();
+  manager.rows = [{ id: 1, seen: new Date(seen), n: Number.NaN }];
+  await cache.refresh();
+  assert.equal(updates.length, 0);
+  manager.rows = [{ id: 1, seen: new Date("2024-01-02T00:00:00Z"), n: Number.NaN }];
+  await cache.refresh();
+  manager.rows = [{ n: Number.NaN, id: 1, seen: new Date("2024-01-02T00:00:00Z") }];
+  await cache.refresh();
+  assert.equal(updates.length, 2);
+});
