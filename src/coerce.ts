@@ -111,10 +111,15 @@ function stableStringify(v: unknown): string {
 }
 
 export function valuesEqual(a: unknown, b: unknown): boolean {
-  if ((isPlainObject(a) && isPlainObject(b)) || (Array.isArray(a) && Array.isArray(b))) {
-    return stableStringify(a) === stableStringify(b);
-  }
-  return a === b;
+  return a === b || (typeof a === "object" && typeof b === "object" && equalTo(b)(a));
+}
+
+/** `valuesEqual` against one target many times, serializing the target only once. */
+export function equalTo(target: unknown): (value: unknown) => boolean {
+  const sameKind = Array.isArray(target) ? Array.isArray : isPlainObject(target) ? isPlainObject : undefined;
+  if (!sameKind) return (value) => value === target;
+  const text = stableStringify(target);
+  return (value) => sameKind(value) && stableStringify(value) === text;
 }
 
 const GVIZ_DATE = /^Date\((\d+),(\d+),(\d+)(?:,(\d+),(\d+),(\d+))?\)$/;

@@ -1,4 +1,5 @@
 import { coerceRows, coerceValue, recordToRow, rowToRecord, toCell } from "./coerce";
+import { diffRows, rowKey } from "./diff";
 import { NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
 import type { GvizOptions } from "./gviz";
@@ -25,11 +26,10 @@ import {
   filterFields,
   hasCondition,
   isRecord,
-  matchesFilters,
   normalizeProjection,
   normalizeSort,
   projectRows,
-  rowKey,
+  rowMatcher,
   sortRows,
 } from "./rows";
 import type { GridRow, Row, WrittenCell } from "./rows";
@@ -113,6 +113,8 @@ export interface SheetManagerOptions {
 }
 
 const FIRST_DATA_ROW = 2;
+/** Google caps a spreadsheet at 10 million cells. */
+const MAX_SHEET_ROWS = 10_000_000;
 
 type CellWrite = { range: string; values: WrittenCell[][] };
 
@@ -318,9 +320,16 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._requireSheet();
     if (opts.limit === 0) return [];
 
-    const raw = await this._gviz("SELECT *", { dropUnlabeled: true, signal: opts.signal });
+    // A validator parses every row and may reject one beyond the limit, so then all of them are read.
+    const wanted = (opts.offset ?? 0) + (opts.limit ?? Infinity);
+    const limitAtSource =
+      wanted <= MAX_SHEET_ROWS && !sortTerms.length && !this.validator && !Object.keys(filters ?? {}).length;
+    const raw = await this._gviz(limitAtSource ? `SELECT * LIMIT ${wanted}` : "SELECT *", {
+      dropUnlabeled: true,
+      signal: opts.signal,
+    });
     let rows: Row[] = await this._parseReadRows(coerceRows(raw, this.schema));
-    if (filters) rows = rows.filter((r) => matchesFilters(r, filters, this.schema));
+    if (filters) rows = rows.filter(rowMatcher(filters, this.schema));
     if (sortTerms.length) rows = sortRows(rows, sortTerms);
     if (opts.offset) rows = rows.slice(opts.offset);
     if (opts.limit !== undefined) rows = rows.slice(0, opts.limit);
@@ -401,15 +410,10 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
           yield { added: [...current.values()], updated: [], removed: [] };
         }
       } else {
-        const added: TRow[] = [];
-        const updated: TRow[] = [];
-        const removed: TRow[] = [];
-        for (const [k, r] of current) {
-          if (!previous.has(k)) added.push(r);
-          else if (JSON.stringify(r) !== JSON.stringify(previous.get(k))) updated.push(r);
+        const { added, updated, removed } = diffRows(previous, current);
+        if (added.length || updated.length || removed.length) {
+          yield { added, updated: updated.map(([row]) => row), removed };
         }
-        for (const [k, r] of previous) if (!current.has(k)) removed.push(r);
-        if (added.length || updated.length || removed.length) yield { added, updated, removed };
       }
       previous = current;
       first = false;
@@ -553,7 +557,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     }
     const unique = Boolean(this.schema?.uniqueFields.length);
     const grid = await this._grid(unique ? undefined : "1:1");
-    assertUniqueInsertValues(grid.rows.map((x) => x.record), prepared, this.schema);
+    assertUniqueInsertValues(grid.rows, prepared, this.schema);
     const headers = await this._headersFor(grid, prepared);
     const cells = prepared.map((r) => recordToRow(r, headers, this.schema));
     await this._append(cells);
@@ -580,7 +584,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this._assertKnownFields(Object.keys(updates), "update()");
     if (this.schema) validateRecord(this.schema, updates, true);
     const grid = await this._grid();
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
+    const isMatch = rowMatcher(filters, this.schema);
+    const matches = grid.rows.filter((x) => isMatch(x.record));
     if (!matches.length) return 0;
 
     const updatesByRow = new Map<number, Row>();
@@ -610,7 +615,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
     this.policy.ensureDestructiveOk("delete", opts.confirm);
     this._assertKnownFields(filterFields(filters), "delete() filter");
     const grid = await this._grid();
-    const matches = grid.rows.filter((x) => matchesFilters(x.record, filters, this.schema));
+    const isMatch = rowMatcher(filters, this.schema);
+    const matches = grid.rows.filter((x) => isMatch(x.record));
     if (!matches.length) return 0;
     const gid = await this._liveSheetGid();
     // Sheets applies batchUpdate requests in order, so delete bottom-up to keep lower indices valid.

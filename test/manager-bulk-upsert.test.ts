@@ -80,3 +80,23 @@ test("bulkUpsert validates even overwritten duplicate-key records", async () => 
     );
   });
 });
+
+test("the first conflict in batch order is the one reported", async () => {
+  await withSheets(PEOPLE_MOCK, async () => {
+    const batch = [
+      { id: 1, email: "linus@x" },
+      { id: 8, name: "Eight", email: "grace@x" },
+      { id: 9, name: "Nine", email: "linus2@x" },
+    ];
+    // Inserts are checked before updates, and a clash inside the batch before one with the sheet.
+    await assert.rejects(() => db().bulkUpsert(batch), { message: `Duplicate value for unique field 'email': "grace@x" already exists.` });
+    batch[2].email = "linus@x";
+    await assert.rejects(() => db().bulkUpsert(batch), {
+      message: `Duplicate value for unique field 'email': "linus@x" appears more than once in this batch.`,
+    });
+    await assert.rejects(
+      () => db().bulkInsert([{ id: 8, name: "A", email: "new@x" }, { id: 9, name: "B", email: "new@x" }, { id: 7, name: "C", email: "ada@x" }]),
+      { message: `Duplicate value for unique field 'email': "new@x". Use upsert().` },
+    );
+  });
+});

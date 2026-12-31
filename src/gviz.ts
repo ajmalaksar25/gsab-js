@@ -11,10 +11,9 @@ interface GvizMeta {
 }
 
 function htmlError(text: string, meta?: GvizMeta): AuthError | PermissionDeniedError | null {
-  const trimmed = text.trimStart().toLowerCase();
   const onLoginPage = (meta?.url ?? "").toLowerCase().includes("accounts.google.com");
-  if (!trimmed.startsWith("<") && !onLoginPage) return null;
-  if (onLoginPage || meta?.redirected || trimmed.includes("sign in") || trimmed.includes("servicelogin")) {
+  if (!text.trimStart().startsWith("<") && !onLoginPage) return null;
+  if (onLoginPage || meta?.redirected || /sign in|servicelogin/i.test(text)) {
     return new AuthError(
       "The sheet redirected to a Google sign-in page — the token is missing, expired, or the sheet " +
         "is private. Sign in again or share the sheet publicly.",
@@ -60,15 +59,13 @@ function parseGvizTable(text: string, meta?: GvizMeta): GvizTable {
 /** Parse a gviz payload into row objects keyed by column label. */
 export function parseGvizResponse(text: string, dropUnlabeled = false, meta?: GvizMeta): Row[] {
   const table = parseGvizTable(text, meta);
-  const cols = (table.cols || []).map((c, i) => ({ label: c.label || c.id || `c${i}`, labeled: Boolean(c.label) }));
+  // A SELECT * over a grid with blank trailing columns yields header-less columns.
+  const cols = (table.cols || [])
+    .map((c, index) => ({ name: c.label || c.id || `c${index}`, index, labeled: Boolean(c.label) }))
+    .filter((c) => c.labeled || !dropUnlabeled);
   return (table.rows || []).map((r) => {
     const row: Row = {};
-    cols.forEach((col, i) => {
-      // A SELECT * over a grid with blank trailing columns yields header-less columns;
-      // drop them on the read path (they have no header label).
-      if (dropUnlabeled && !col.labeled) return;
-      row[col.label] = r.c?.[i]?.v ?? null;
-    });
+    for (const { name, index } of cols) row[name] = r.c?.[index]?.v ?? null;
     return row;
   });
 }
