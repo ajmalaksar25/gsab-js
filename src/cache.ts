@@ -53,6 +53,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
   private startPromise?: Promise<this>;
   private generation = 0;
   private pollFailures = 0;
+  private readyDue = false;
   private _loaded = false;
 
   constructor(manager: SheetManager<TRow, TInsert, TKey>, opts: CacheOptions<TRow> = {}) {
@@ -125,7 +126,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
   }
 
   get needsStart(): boolean {
-    return !this.running && !this._loaded;
+    return !this._loaded && !this.startPromise;
   }
 
   /** Read and diff once. A read already in flight may predate the caller's own write, so calls
@@ -154,9 +155,23 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
 
   private async _refresh(): Promise<void> {
     const generation = this.generation;
+    const recoversFirstLoad = this.readyDue;
     const rows = await this.manager.read(this.filters);
     if (generation !== this.generation) return;
     const next = this._index(rows);
+    if (recoversFirstLoad) {
+      this._commit(next);
+      this._emitReady();
+    } else this._commitChanges(next);
+    this._emit("sync", this.all());
+  }
+
+  private _emitReady(): void {
+    this.readyDue = false;
+    this._emit("ready", this.all());
+  }
+
+  private _commitChanges(next: Map<unknown, TRow>): void {
     const { added, updated, removed } = diffKeepingUnchanged(this.snapshot, next);
     this._commit(next);
     for (const row of added) this._emit("insert", row);
@@ -169,15 +184,17 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
         removed,
       });
     }
-    this._emit("sync", this.all());
   }
 
-  /** Load the initial snapshot, then poll in the background; concurrent calls share one load. */
+  /** Load the initial snapshot, then poll in the background; concurrent calls share one load.
+   *  Rejects when that load fails, but polling goes on and the first success fires `ready`. */
   start(): Promise<this> {
     if (this.startPromise) return this.startPromise;
-    if (this.controller) return Promise.resolve(this);
+    if (this.controller && !this.readyDue) return Promise.resolve(this);
+    this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
+    this.readyDue = true;
     let promise!: Promise<this>;
     promise = (async () => {
       try {
@@ -199,18 +216,22 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
       if (!superseded()) this._commit(this._index(rows));
     };
     try {
-      await this._track(load());
+      if (this.readyDue) await this._track(load());
     } catch (e) {
-      if (this.controller === controller) this.stop();
+      this._poll(controller.signal);
       throw e;
     }
     if (superseded()) return this;
-    this._emit("ready", this.all());
-    const task = this._loop(controller.signal).finally(() => {
+    if (this.readyDue) this._emitReady();
+    this._poll(controller.signal);
+    return this;
+  }
+
+  private _poll(signal: AbortSignal): void {
+    const task = this._loop(signal).finally(() => {
       if (this.task === task) this.task = undefined;
     });
     this.task = task;
-    return this;
   }
 
   private _pollDelay(): number {
@@ -239,6 +260,7 @@ export class SheetCache<TRow extends Row = Row, TInsert extends Row = any, TKey 
   stop(): void {
     this.generation += 1;
     this.pollFailures = 0;
+    this.readyDue = false;
     this.controller?.abort();
     this.controller = undefined;
     this.startPromise = undefined;

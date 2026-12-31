@@ -15,6 +15,7 @@ Faster filters and bulk writes, fewer React renders, and fixes for reads that us
 
 - **Unchanged rows** — a poll or `refresh()` keeps the same object for every row that did not change, in the cache, the hooks and `watch()`.
 - **Fewer renders** — `useSheet()` and `useQuery()` render only when the answer changed.
+- **A failed first read** — `cache.start()` still rejects and `useSheet()` still sets `error`, but polling goes on, and the first read that succeeds fires `ready`. Before, polling ended and the page stayed empty until a reload. `cache.running` is now true after such a failure, and `stop()` ends the polling. Calling `start()` again reads at once.
 - **`useSheet()`** — follows rows that only changed places in the sheet.
 - **Invalid dates** — an invalid `Date` in a hook's filter matches nothing instead of crashing the render.
 

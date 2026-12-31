@@ -129,6 +129,21 @@ test("a failed initial load lands in error and refresh() retries", async () => {
   assert.equal(hook.current.cache.running, true);
 });
 
+test("useSheet recovers by itself when only the first read fails", async () => {
+  const m = fakeManager([{ id: 7 }]);
+  const online = m.read;
+  failRead(m, "offline");
+  const hook = sheetHook(m, { interval: 5 });
+  await act(async () => {});
+  assert.equal(hook.current.loading, false);
+  assert.match(String(hook.current.error), /offline/);
+  m.read = online;
+  await act(async () => void (await new Promise((r) => setTimeout(r, 60))));
+  assert.deepEqual(hook.current.rows, [{ id: 7 }]);
+  assert.equal(hook.current.loading, false);
+  assert.equal(hook.current.error, undefined);
+});
+
 test("unmounting during the initial load neither throws nor keeps polling", async () => {
   const pending = pendingRead([{ id: 1 }]);
   const hook = sheetHook(pending.manager, { interval: 10 });
@@ -252,7 +267,7 @@ test("a shared cache recovers polling after a failed initial load via refresh()"
   const hook = sheetHook(cache);
   await flush();
   assert.match(String(hook.current.error), /offline/);
-  assert.equal(cache.running, false);
+  assert.equal(cache.running, true);
   m.read = async () => [{ id: 7 }];
   await refresh(hook);
   assert.equal(hook.current.error, undefined);

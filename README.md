@@ -157,6 +157,7 @@ cache.on("sync",   (rows) => {});  // after EVERY successful poll, changed or no
 cache.on("error",  (err) => {});   // a poll failed (polling continues)
 
 await cache.start();     // resolves once the initial snapshot is loaded ("ready")
+                         // rejects if that read fails, but polling goes on until stop()
 cache.all();             // typed current rows; cache.get(1); cache.size; cache.running
 await cache.refresh();   // read again now, e.g. right after a write
 cache.stop();            // stop polling (the snapshot stays readable)
