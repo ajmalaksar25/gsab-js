@@ -231,8 +231,9 @@ after a 401 with a refreshed token.
 
 ### Node local development: `loopbackAuth()`
 
-In Node, `loopbackAuth()` reuses the same OAuth client the [Python `gsab` CLI](https://pypi.org/project/gsab/)
-installed — sign in once in the browser; the token is cached after:
+In Node, `loopbackAuth()` signs in once in the browser and caches the token. It needs a Google OAuth client of
+type Desktop app: pass its JSON file as `{ clientSecretPath }`, or upgrade the
+[Python `gsab` CLI](https://pypi.org/project/gsab/) and run `gsab auth login` once to use the same client as Python:
 
 ```js
 import { connect } from "gsab-js";

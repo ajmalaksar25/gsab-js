@@ -28,7 +28,8 @@ export const FULL_SCOPES: string[] = [
 ];
 
 export interface LoopbackOptions {
-  /** OAuth Desktop client-secrets JSON. Defaults to the one the gsab Python CLI installed. */
+  /** JSON file of a Google OAuth client of type Desktop app. Defaults to `client_secret.json` in the
+   *  gsab config folder, else the `bundled_client.json` that `gsab auth login` (Python) saves there. */
   clientSecretPath?: string;
   /** Where to cache the refresh token. Defaults to the gsab config dir. */
   tokenPath?: string;
@@ -36,7 +37,7 @@ export interface LoopbackOptions {
   scopes?: string[];
 }
 
-/** Return the Python gsab CLI config dir reused by this client. */
+/** The folder that holds the cached sign-in token, and is searched first for an OAuth client. */
 export function gsabConfigDir(): string {
   if (process.platform === "win32") {
     return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "gsab", "gsab");
@@ -45,6 +46,27 @@ export function gsabConfigDir(): string {
     return join(homedir(), "Library", "Application Support", "gsab");
   }
   return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "gsab");
+}
+
+/** Where the Python CLI keeps its files: `user_config_dir("gsab")` of its platformdirs package. */
+function pythonConfigDir(): string {
+  if (process.platform === "win32") return gsabConfigDir();
+  if (process.env.XDG_CONFIG_HOME) return join(process.env.XDG_CONFIG_HOME, "gsab");
+  return process.platform === "darwin" ? gsabConfigDir() : join(homedir(), ".config", "gsab");
+}
+
+const CLIENT_HELP =
+  "Upgrade the gsab Python CLI (pip install --upgrade gsab) and run `gsab auth login` once, or pass " +
+  "{ clientSecretPath } with a Google OAuth client of type Desktop app.";
+
+function findClientSecrets(explicitPath?: string): string {
+  const dirs = [...new Set([gsabConfigDir(), pythonConfigDir()])];
+  const candidates = explicitPath
+    ? [explicitPath]
+    : ["client_secret.json", "bundled_client.json"].flatMap((file) => dirs.map((dir) => join(dir, file)));
+  const found = candidates.find((path) => existsSync(path));
+  if (found) return found;
+  throw new AuthError(`No OAuth client secrets found ${explicitPath ? `at ${explicitPath}` : `in ${dirs.join(" or ")}`}. ${CLIENT_HELP}`);
 }
 
 function readFileWithoutBom(path: string): string {
@@ -58,10 +80,7 @@ function readInstalledClient(path: string): InstalledClient {
   try {
     raw = JSON.parse(readFileWithoutBom(path));
   } catch (e) {
-    throw new AuthError(
-      `${path} is not valid JSON (${(e as Error).message}). Reinstall the gsab Python CLI and run ` +
-        "`gsab auth login`, or pass a valid { clientSecretPath }.",
-    );
+    throw new AuthError(`${path} is not valid JSON (${(e as Error).message}). ${CLIENT_HELP}`);
   }
   const c = raw.installed || raw.web;
   if (!c?.client_id || !c?.client_secret) {
@@ -96,16 +115,10 @@ type OAuth2Client = import("google-auth-library").OAuth2Client;
 async function signInLoopback(
   opts: LoopbackOptions,
 ): Promise<{ client: OAuth2Client; installed: InstalledClient; tokenPath: string }> {
-  const clientSecretPath = opts.clientSecretPath ?? join(gsabConfigDir(), "client_secret.json");
   const tokenPath = opts.tokenPath ?? join(gsabConfigDir(), "token-js.json");
   const scopes = opts.scopes ?? [DRIVE_FILE];
 
-  if (!existsSync(clientSecretPath)) {
-    throw new AuthError(
-      `No OAuth client secrets found at ${clientSecretPath}. Install the gsab Python CLI ` +
-        "(pip install gsab) and run `gsab auth login` once, or pass { clientSecretPath }.",
-    );
-  }
+  const clientSecretPath = findClientSecrets(opts.clientSecretPath);
   const installed = readInstalledClient(clientSecretPath);
   const { authenticate, OAuth2Client } = await loadLoopbackDeps();
 

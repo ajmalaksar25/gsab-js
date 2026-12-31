@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -34,6 +34,69 @@ test("loopbackAuth throws a helpful AuthError when no client secret exists", asy
         tokenPath: "/nope/does/not/exist/token.json",
       }),
     (e: unknown) => e instanceof AuthError && /No OAuth client secrets/.test((e as Error).message),
+  );
+});
+
+/** Point every folder gsab looks in at an empty temp folder, as if running on `platform`. */
+function fakeHome(t: TestContext, platform: NodeJS.Platform) {
+  const home = tempDir(t);
+  const realPlatform = process.platform;
+  const env = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined };
+  const saved = Object.keys(env).map((k) => [k, process.env[k]] as const);
+  const setEnv = (vars: Iterable<readonly [string, string | undefined]>) => {
+    for (const [k, v] of vars) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  setEnv(Object.entries(env));
+  Object.defineProperty(process, "platform", { value: platform });
+  t.after(() => {
+    setEnv(saved);
+    Object.defineProperty(process, "platform", { value: realPlatform });
+  });
+  return {
+    home,
+    addClient(dir: string, file: string, id: string) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, file), JSON.stringify({ installed: { client_id: id, client_secret: "s" } }));
+    },
+    async clientUsed() {
+      const tokenPath = join(home, "token.json");
+      writeFileSync(tokenPath, JSON.stringify({ refresh_token: "r" }));
+      return (await deployEnv({ tokenPath, split: true })).GSAB_CLIENT_ID;
+    },
+  };
+}
+
+test("loopback sign-in uses client_secret.json, else the client the Python login saved", async (t) => {
+  const { addClient, clientUsed } = fakeHome(t, process.platform);
+  addClient(gsabConfigDir(), "bundled_client.json", "bundled");
+  assert.equal(await clientUsed(), "bundled");
+  addClient(gsabConfigDir(), "client_secret.json", "own");
+  assert.equal(await clientUsed(), "own");
+});
+
+test("on Linux the client is also found in Python's config folder, and the token stays put", { skip: process.platform === "win32" }, async (t) => {
+  const { home, addClient, clientUsed } = fakeHome(t, "linux");
+  assert.equal(gsabConfigDir(), join(home, ".local", "share", "gsab"));
+  addClient(join(home, ".config", "gsab"), "bundled_client.json", "python");
+  assert.equal(await clientUsed(), "python");
+  process.env.XDG_CONFIG_HOME = join(home, "xdg");
+  addClient(join(home, "xdg", "gsab"), "client_secret.json", "xdg");
+  assert.equal(await clientUsed(), "xdg");
+  addClient(gsabConfigDir(), "client_secret.json", "existing");
+  assert.equal(await clientUsed(), "existing");
+});
+
+test("a missing client is explained in a way that works for every Python version", async (t) => {
+  fakeHome(t, process.platform);
+  await assert.rejects(
+    () => loopbackAuth(),
+    (e: unknown) =>
+      e instanceof AuthError &&
+      /No OAuth client secrets/.test(e.message) &&
+      /pip install --upgrade gsab.*gsab auth login.*clientSecretPath.*Desktop app/.test(e.message),
   );
 });
 

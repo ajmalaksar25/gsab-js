@@ -65,7 +65,8 @@ const url = await db.share("reader");                      // "reader" | "commen
 ```
 
 `loopbackAuth()` reuses the Python CLI's bundled OAuth client — if it errors with "No OAuth
-client secrets", run `pip install gsab && gsab auth login` once (or pass `{clientSecretPath}`).
+client secrets", run `pip install --upgrade gsab && gsab auth login` once, or pass `{clientSecretPath}`
+with a Google OAuth client of type Desktop app.
 Its Google libraries are optional dependencies; a missing-dependency error means install them
 (or don't use `--omit=optional`).
 
