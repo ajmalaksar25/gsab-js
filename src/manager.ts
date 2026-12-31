@@ -1,4 +1,4 @@
-import { coerceRows, coerceValue, recordToRow, rowToRecord, toCell } from "./coerce";
+import { coerceRows, coerceValue, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
 import { diffRows, rowKey } from "./diff";
 import { NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
@@ -20,7 +20,6 @@ import {
   assertUniqueFinalStates,
   assertUniqueInsertValues,
   blankRow,
-  canonicalIdentity,
   chunks,
   colLetter,
   filterFields,
@@ -125,6 +124,11 @@ interface Grid<TRow extends Row> {
   /** Columns in use by the header or any data row that was read. */
   width: number;
   headerOnly: boolean;
+}
+
+/** The type keeps a NaN key apart from the null of a blank cell. */
+function keyIdentity(value: unknown): string {
+  return `${typeof value}:${stableStringify(value)}`;
 }
 
 /** Read / query / watch (over gviz, no auth on a public sheet) plus authenticated CRUD
@@ -673,13 +677,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
         throw new ValidationError(`${opLabel} record ${i + 1} is missing its key field '${key}'.`);
       }
       if (this.schema) validateRecord(this.schema, record, true);
-      deduped.set(canonicalIdentity(coerceValue(keyValue, keyType)), record);
+      deduped.set(keyIdentity(coerceValue(keyValue, keyType)), record);
     }
 
     const grid = await this._grid();
     const rowsByKey = new Map<string, GridRow<TRow>[]>();
     for (const row of grid.rows) {
-      const id = canonicalIdentity(row.record[key]);
+      const id = keyIdentity(row.record[key]);
       const list = rowsByKey.get(id) ?? [];
       list.push(row);
       rowsByKey.set(id, list);
@@ -758,15 +762,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow> {
       await this._drive(`/files/${id}?supportsAllDrives=true`, { method: "DELETE" });
       this.policy.emit({ op: "delete_sheet", sheet_id: id });
     } catch (e) {
-      const text = (e as Error).message.toLowerCase();
-      const fallback =
-        text.includes("accessnotconfigured") ||
-        text.includes("has not been used") ||
-        text.includes("insufficient") ||
-        text.includes("scope") ||
-        text.includes("access denied") ||
-        text.includes("permission");
-      if (!fallback) throw e;
+      const unavailable = /accessnotconfigured|has not been used|insufficient|scope|access denied|permission/i;
+      if (!unavailable.test((e as Error).message)) throw e;
       const lastColumn = colLetter(Math.max((await this._grid()).width, this.schema?.fieldNames.length ?? 1) - 1);
       await this._sheets(this._valuesUrl(this._range(`A2:${lastColumn}`), ":clear"), { method: "POST", body: {} });
       this.policy.emit({ op: "delete_sheet", sheet_id: id, fallback: "clear" });

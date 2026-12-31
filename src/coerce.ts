@@ -97,7 +97,8 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function stableStringify(v: unknown): string {
+/** Serialize a value the same way whatever the order of its object keys. */
+export function stableStringify(v: unknown): string {
   if (isPlainObject(v)) {
     return `{${Object.keys(v)
       .sort()

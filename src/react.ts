@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { SheetCache, createCache } from "./cache";
 import type { CacheOptions } from "./cache";
+import { stableStringify } from "./coerce";
 import { sameJson } from "./diff";
 import type { Row, SheetManager } from "./manager";
 
@@ -69,19 +70,6 @@ interface Store<TRow extends Row = Row> {
   getSnapshot: () => State<TRow>;
   getServerSnapshot: () => State<TRow>;
   refresh: () => Promise<void>;
-}
-
-function serializeForDeps(v: unknown): string {
-  if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
-  if (v instanceof Date) return `Date(${v.toISOString()})`;
-  if (Array.isArray(v)) return `[${v.map(serializeForDeps).join(",")}]`;
-  if (v && typeof v === "object") {
-    return `{${Object.keys(v as Record<string, unknown>)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${serializeForDeps((v as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "undefined";
 }
 
 function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -189,8 +177,8 @@ export function useSheet<T extends Row = Row, TInsert extends Row = any>(
   opts: UseSheetOptions<T> = {},
 ): UseSheetResult<T, TInsert> {
   const { interval, key, filters, initialData, enabled = true } = opts;
-  const filtersKey = serializeForDeps(filters ?? null);
-  const initialDataKey = useMemo(() => serializeForDeps(initialData ?? null), [initialData]);
+  const filtersKey = stableStringify(filters ?? null);
+  const initialDataKey = useMemo(() => stableStringify(initialData ?? null), [initialData]);
   const store = useMemo(
     () => makeStore(source, { interval, key, filters, initialData, enabled: enabled !== false }),
     [source, interval, key, enabled, filtersKey, initialDataKey],

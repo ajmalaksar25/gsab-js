@@ -559,3 +559,10 @@ test("a read that finds nothing new keeps the rows and does not render", async (
   assert.equal(sheet.current.rows, before.sheet);
   assert.equal(query.current.rows, before.query);
 });
+
+test("an invalid Date in a filter matches nothing instead of crashing the render", async () => {
+  const hook = sheetHook(fakeManager([]), { filters: { day: new Date(Number.NaN) } });
+  await flush();
+  assert.equal(hook.current.error, undefined);
+  assert.deepEqual(hook.current.rows, []);
+});

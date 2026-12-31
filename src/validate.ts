@@ -62,6 +62,10 @@ function isValidDateString(v: unknown, datetime: boolean): boolean {
   return hour < 24 && minute < 60 && second < 60 && !Number.isNaN(new Date(v).getTime());
 }
 
+function fail(field: string, problem: string): never {
+  throw new ValidationError(`Field '${field}' ${problem}.`);
+}
+
 export function validateRecord(
   schema: Schema,
   record: Record<string, unknown>,
@@ -69,67 +73,39 @@ export function validateRecord(
 ): void {
   for (const name of schema.fieldNames) {
     const f = schema.fields[name];
-    const present = Object.prototype.hasOwnProperty.call(record, name);
+    const present = Object.hasOwn(record, name);
     const v = record[name];
     const numeric = f.type === FieldType.INTEGER || f.type === FieldType.FLOAT;
     const mandatory = f.required || f.primaryKey;
     if (isMissing(v)) {
-      if (present && v === "" && numeric) {
-        throw new ValidationError(`Field '${name}' must be a number (got an empty string).`);
-      }
-      if (partial && !present) continue;
-      if (partial && mandatory) {
-        throw new ValidationError(`Field '${name}' is required and cannot be cleared.`);
-      }
-      if (partial || f.default !== undefined) continue;
-      if (mandatory) throw new ValidationError(`Field '${name}' is required.`);
+      if (present && v === "" && numeric) fail(name, "must be a number (got an empty string)");
+      if (mandatory && partial && present) fail(name, "is required and cannot be cleared");
+      if (mandatory && !partial && f.default === undefined) fail(name, "is required");
       continue;
     }
     if (numeric) {
-      if (typeof v === "boolean" || Array.isArray(v) || (typeof v !== "number" && typeof v !== "string")) {
-        throw new ValidationError(`Field '${name}' must be a number (got ${JSON.stringify(v)}).`);
-      }
-      if (typeof v === "string" && v.trim() === "") {
-        throw new ValidationError(`Field '${name}' must be a number (got an empty string).`);
-      }
+      if (typeof v !== "number" && typeof v !== "string") fail(name, `must be a number (got ${JSON.stringify(v)})`);
+      if (typeof v === "string" && v.trim() === "") fail(name, "must be a number (got an empty string)");
       const n = Number(v);
-      if (!Number.isFinite(n)) {
-        throw new ValidationError(`Field '${name}' must be a finite number (got ${JSON.stringify(v)}).`);
-      }
-      if (f.type === FieldType.INTEGER && !Number.isInteger(n)) {
-        throw new ValidationError(`Field '${name}' must be an integer (got ${n}).`);
-      }
-      if (f.minValue !== undefined && n < f.minValue) {
-        throw new ValidationError(`Field '${name}' must be >= ${f.minValue} (got ${n}).`);
-      }
-      if (f.maxValue !== undefined && n > f.maxValue) {
-        throw new ValidationError(`Field '${name}' must be <= ${f.maxValue} (got ${n}).`);
-      }
+      if (!Number.isFinite(n)) fail(name, `must be a finite number (got ${JSON.stringify(v)})`);
+      if (f.type === FieldType.INTEGER && !Number.isInteger(n)) fail(name, `must be an integer (got ${n})`);
+      if (f.minValue !== undefined && n < f.minValue) fail(name, `must be >= ${f.minValue} (got ${n})`);
+      if (f.maxValue !== undefined && n > f.maxValue) fail(name, `must be <= ${f.maxValue} (got ${n})`);
     } else if (f.type === FieldType.BOOLEAN) {
       const ok =
         typeof v === "boolean" ||
         (typeof v === "number" && (v === 0 || v === 1)) ||
         (typeof v === "string" && BOOLEAN_WORDS.has(v.trim().toLowerCase()));
-      if (!ok) throw new ValidationError(`Field '${name}' must be a boolean (got ${JSON.stringify(v)}).`);
+      if (!ok) fail(name, `must be a boolean (got ${JSON.stringify(v)})`);
     } else if (f.type === FieldType.DATE || f.type === FieldType.DATETIME) {
-      if (!isValidDateString(v, f.type === FieldType.DATETIME)) {
-        throw new ValidationError(`Field '${name}' must be a valid ${f.type} (got ${JSON.stringify(v)}).`);
-      }
+      if (!isValidDateString(v, f.type === FieldType.DATETIME)) fail(name, `must be a valid ${f.type} (got ${JSON.stringify(v)})`);
     } else if (f.type === FieldType.JSON) {
-      if (!isJsonValue(v)) {
-        throw new ValidationError(`Field '${name}' must contain only JSON-serializable values.`);
-      }
+      if (!isJsonValue(v)) fail(name, "must contain only JSON-serializable values");
     } else if (f.type === FieldType.STRING) {
       const s = String(v);
-      if (f.minLength !== undefined && s.length < f.minLength) {
-        throw new ValidationError(`Field '${name}' must be at least ${f.minLength} chars.`);
-      }
-      if (f.maxLength !== undefined && s.length > f.maxLength) {
-        throw new ValidationError(`Field '${name}' must be at most ${f.maxLength} chars.`);
-      }
-      if (f.pattern !== undefined && !new RegExp(f.pattern).test(s)) {
-        throw new ValidationError(`Field '${name}' does not match pattern ${f.pattern}.`);
-      }
+      if (f.minLength !== undefined && s.length < f.minLength) fail(name, `must be at least ${f.minLength} chars`);
+      if (f.maxLength !== undefined && s.length > f.maxLength) fail(name, `must be at most ${f.maxLength} chars`);
+      if (f.pattern !== undefined && !new RegExp(f.pattern).test(s)) fail(name, `does not match pattern ${f.pattern}`);
     }
   }
 }

@@ -126,19 +126,6 @@ export function isRecord(value: unknown): value is Row {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-export function canonicalIdentity(value: unknown): string {
-  if (value instanceof Date) return `date:${value.getTime()}`;
-  if (Array.isArray(value)) return `array:[${value.map(canonicalIdentity).join(",")}]`;
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `object:{${Object.keys(record)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonicalIdentity(record[k])}`)
-      .join(",")}}`;
-  }
-  return `${typeof value}:${JSON.stringify(value) ?? "undefined"}`;
-}
-
 export function assertNonNegativeInteger(value: number | undefined, name: string): void {
   if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
     throw new ValidationError(`${name} must be a non-negative integer.`);
@@ -166,7 +153,6 @@ export function normalizeSort(sort: string | readonly string[], schema?: Schema)
     }
     const desc = term.startsWith("-");
     const field = desc ? term.slice(1) : term;
-    if (!field) throw new ValidationError("sort key '-' does not name a field.");
     if (schema && !schema.fields[field]) {
       throw new ValidationError(`Unknown sort field '${field}'. Fields: ${schema.fieldNames.join(", ")}.`);
     }
