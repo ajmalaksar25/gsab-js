@@ -127,4 +127,4 @@ If you need any of these, use SQLite for a single-server tool or PostgreSQL (suc
 
 ## Releases and license
 
-[Changelog](https://github.com/ajmalaksar25/gsab-js/blob/master/CHANGELOG.md) | [Roadmap](https://gsab.ajmalaksar.com/#roadmap) | [MIT License](https://github.com/ajmalaksar25/gsab-js/blob/master/LICENSE). gsab-js is an independent project, not affiliated with Google LLC.
+[Changelog](https://github.com/ajmalaksar25/gsab-js/blob/master/CHANGELOG.md) | [Roadmap](https://github.com/ajmalaksar25/gsab/blob/master/ROADMAP.md) | [MIT License](https://github.com/ajmalaksar25/gsab-js/blob/master/LICENSE). gsab-js is an independent project, not affiliated with Google LLC.
