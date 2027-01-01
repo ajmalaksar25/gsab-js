@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2027-01-01
+
+Native charts, edit-conflict checks, encrypted fields shared with Python, and filters that reject fields a sheet doesn't have.
 
 ### Writes
 
