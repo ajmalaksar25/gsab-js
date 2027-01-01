@@ -277,7 +277,6 @@ test("encryption set before the sheet is opened counts, and a later change stops
     const changes = [
       () => { fields.plain.encrypted = false; },
       () => { fields.id.encrypted = true; },
-      () => { fields.added = { type: "string", encrypted: true }; },
       () => { late.fields = { id: { type: "integer" }, note: { type: "string" } }; },
     ];
     for (const change of changes) {
@@ -313,4 +312,49 @@ test("charts refuse encrypted fields before any request", async () => {
     await assert.rejects(db().chart({ x: "plan", y: "id" }), { name: "ValidationError", message: /encrypted field 'id'/ });
     assert.equal(calls.length, 0);
   });
+});
+
+test("hiding or reordering fields keeps their encryption", async () => {
+  const note = { type: "string", encrypted: true } as const;
+  const plain = { type: "string", encrypted: true } as const;
+  const id = { type: "integer", primaryKey: true } as const;
+  const cipher = await importFernet(encryptionKey);
+  const grid = [["id", "note", "plain"], [1, await cipher.encrypt('"a"'), await cipher.encrypt('"b"')]];
+  const changes: ((s: Schema) => void)[] = [
+    (s) => { Object.defineProperty(s.fields, "note", { enumerable: false }); },
+    (s) => { s.fields = { plain, note, id }; },
+  ];
+  for (const change of changes) {
+    for (const reopen of [false, true]) {
+      const users = new Schema({ name: "users", fields: { id, note, plain } });
+      let manager = connection.sheet(users, { encryptionKey });
+      change(users);
+      if (reopen) manager = connection.sheet(users, { encryptionKey });
+      await withSheets({ grid }, async (calls) => {
+        assert.equal(await manager.update({ id: 1 }, { note: "Private" }), 1);
+        const [[cell]] = cellBatches(calls)[0].body.data[0].values;
+        assert.equal(await cipher.decrypt(cell), '"Private"');
+      });
+    }
+  }
+});
+
+test("a field added after the schema was defined stops writes instead of being dropped", async () => {
+  for (const encrypted of [false, true]) {
+    const users = makeSchema({ id: { type: "integer", primaryKey: true } });
+    const before = connection.sheet(users);
+    users.fields.note = { type: "string", encrypted };
+    for (const manager of [before, connection.sheet(users)]) {
+      await withSheets({ grid: [["id"], [1]] }, async (calls) => {
+        const refused = (e: unknown) => e instanceof ValidationError && e.message.includes("note");
+        await assert.rejects(manager.update({ id: 1 }, { note: "x" }), refused);
+        await assert.rejects(manager.insert({ id: 2, note: "x" }), refused);
+        assert.equal(calls.length, 0);
+      });
+      await withSheets({ headers: ["id"], gvizRows: [[1]] }, async () => {
+        assert.equal((await manager.read()).length, 1);
+        await assert.rejects(manager.read({ note: "x" }), ValidationError);
+      });
+    }
+  }
 });

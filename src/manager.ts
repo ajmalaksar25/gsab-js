@@ -212,7 +212,19 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _ensureWritable(op: string): void {
     this._requireSheet();
     this.policy.ensureWritable(op);
+    this._assertNoAddedFields();
     this._assertSameEncryption();
+  }
+
+  /** Writes only know the fields a schema was defined with, so a later one would be lost without a word. */
+  private _assertNoAddedFields(): void {
+    const { schema } = this;
+    const added = Object.getOwnPropertyNames(schema?.fields ?? {}).filter((n) => !schema?.fieldNames.includes(n));
+    if (added.length) {
+      throw new ValidationError(
+        `Added to the schema after it was defined: ${added.join(", ")}. Define the schema again with every field, then call .sheet() again.`,
+      );
+    }
   }
 
   _assertSameEncryption(): void {
@@ -295,7 +307,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _assertKnownFields(fields: string[], what: string): void {
     const { schema } = this;
     if (!schema) return;
-    const unknown = fields.filter((f) => !Object.hasOwn(schema.fields, f));
+    const unknown = fields.filter((f) => !schema.fieldNames.includes(f));
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
