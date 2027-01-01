@@ -13,15 +13,15 @@ Use Google Sheets as a typed database from JavaScript and TypeScript. Your code 
 
 ## Install
 
-Requires Node 18 or newer for Node auth helpers. The core entry point and `gsab-js/auth` have zero runtime dependencies and run in browsers, Node, and Edge runtimes.
-
 ```bash
 npm install gsab-js
 ```
 
+Runs in browsers, Edge runtimes and Node 18 or newer. The core has no dependencies.
+
 ## Read a public sheet
 
-Reading a public ("anyone with the link") sheet needs no sign-in or API key. Save this as `read.mjs` and run `node read.mjs`:
+No sign-in or API key. Save this as `read.mjs` and run `node read.mjs`:
 
 ```js
 import { connect } from "gsab-js";
@@ -29,25 +29,9 @@ const db = connect("https://docs.google.com/spreadsheets/d/1BMBNi1bfavrJEeYt_86y
 console.log(await db.read());
 ```
 
-## Sign in
-
-Writing or reading private sheets uses Google OAuth. By default, Node sign-in requests the `drive.file` scope, which reaches only sheets GSAB made and sheets you choose.
-
-| Where your code runs | How it signs in |
-| --- | --- |
-| Your computer (Node) | `loopbackAuth()` from `gsab-js/node` opens a browser once and caches a token ([Writes](https://gsab.ajmalaksar.com/docs/javascript#writes-node)) |
-| A server or CI | Set up the OAuth client below, run `npx gsab-js env` on your computer, and set the printed `GSAB_CREDENTIALS` on the server for `refreshTokenAuth()`. Or use `serviceAccountAuth()` with a sheet shared with that account ([Servers](https://gsab.ajmalaksar.com/docs/servers)) |
-| Edge runtimes | Zero-dependency `refreshTokenAuth()` or `serviceAccountAuth()` from `gsab-js/auth` ([Edge runtimes](https://gsab.ajmalaksar.com/docs/javascript#edge-runtimes--browser-sign-in)) |
-| The browser | `gisAuth()` from `gsab-js/auth` with your own Google Web OAuth client ID ([Browser sign-in](https://gsab.ajmalaksar.com/docs/javascript#edge-runtimes--browser-sign-in)) |
-
 ## Create and write a sheet
 
-Before running the Node example below, `loopbackAuth()` needs a Google Desktop OAuth client. Pick one:
-
-- Run `pip install gsab` and `gsab auth login` once; `gsab-js` then reuses that client.
-- Or create a Desktop OAuth client in Google Cloud and pass `loopbackAuth({ clientSecretPath: "./client_secret.json" })`.
-
-Save this as `tasks.mjs` and run `node tasks.mjs`:
+Writing needs a Google sign-in. Run `pip install gsab` and `gsab auth login` once and `gsab-js` uses the same setup, or [bring your own Google client](https://gsab.ajmalaksar.com/docs/javascript#writes-node). Then save this as `tasks.mjs` and run `node tasks.mjs`:
 
 ```js
 import { connect, defineSchema } from "gsab-js";
@@ -74,57 +58,27 @@ console.log(`https://docs.google.com/spreadsheets/d/${sheetId}/edit`);
 
 Open the printed link to see the rows. Use the Share button in Google Sheets to let teammates edit them.
 
-| id | title | owner | status |
-| --- | --- | --- | --- |
-| 1 | Export invoices | Ada | done |
-| 2 | Review vendor list | Sam | review |
+## Next steps
 
-## Use a sheet you already have
+- [Open a sheet you already have](https://gsab.ajmalaksar.com/docs/connecting#use-an-existing-spreadsheet)
+- [Run on a server or in CI](https://gsab.ajmalaksar.com/docs/javascript#deploying-vercel--serverless--ci)
+- [Sign people in from the browser](https://gsab.ajmalaksar.com/docs/javascript#edge-runtimes--browser-sign-in)
+- [Show live rows in React](https://gsab.ajmalaksar.com/docs/javascript#react)
+- [Filter, sort and count](https://gsab.ajmalaksar.com/docs/querying)
+- [Catch two people editing the same row](https://gsab.ajmalaksar.com/docs/crud#catch-conflicting-edits)
+- [Hide sensitive columns](https://gsab.ajmalaksar.com/docs/encryption)
 
-For a public sheet, pass its link to `connect(link).sheet()`. For a private sheet under `drive.file`, pick it once with `gsab open "<link>"` from the Python CLI (`0.14.0` or newer) using the same account and client, or pass `{ scopes: FULL_SCOPES }` (from `gsab-js/node`) to `loopbackAuth()`.
+[All the docs](https://gsab.ajmalaksar.com/docs/javascript) also cover charts, validation with Zod, caching and access control.
 
-```js
-import { connect } from "gsab-js";
-import { loopbackAuth } from "gsab-js/node";
+## For AI agents
 
-const db = connect({
-  spreadsheetId: "https://docs.google.com/spreadsheets/d/...",
-  auth: await loopbackAuth(),
-}).sheet();
-const rows = await db.read();
-```
-
-Without a schema, a link with `#gid=...` opens that tab; with a schema, `schema.name` picks the tab ([Connecting](https://gsab.ajmalaksar.com/docs/connecting)).
-
-## What you can do
-
-- **[Schemas](https://gsab.ajmalaksar.com/docs/schemas)**: Infer TypeScript row types with `defineSchema()` and plug in Zod, Valibot, or ArkType validators.
-- **[CRUD](https://gsab.ajmalaksar.com/docs/crud)**: Insert, read, update, delete, and `bulkUpsert()` rows, with `expect` checks for conflicting edits.
-- **[Querying](https://gsab.ajmalaksar.com/docs/querying)**: Filter rows locally, build safe queries with `select()`, or run server-side `query()`.
-- **[Realtime](https://gsab.ajmalaksar.com/docs/realtime)**: Poll for live changes with `watch()` or share one poller via `createCache()` (Experimental).
-- **[React hooks](https://gsab.ajmalaksar.com/docs/javascript#react)**: Bind live sheet rows and queries to components with `useSheet` and `useQuery` (Experimental).
-- **[Encryption](https://gsab.ajmalaksar.com/docs/encryption)**: Encrypt sensitive fields with Fernet before writing, using keys compatible with Python `gsab`.
-- **[Charts](https://gsab.ajmalaksar.com/docs/charts)**: Embed native Google charts directly into a tab with `chart()`.
-- **[Access control](https://gsab.ajmalaksar.com/docs/access-control)**: Guard reads, writes, and sharing with `AccessPolicy` using Python-compatible JSON profiles.
-
-## AI agents
-
-Run `gsab mcp` from the Python package (`pip install "gsab[mcp]"`) to let Claude Code, Codex, Cursor, or another MCP client read and write your sheets ([MCP server](https://gsab.ajmalaksar.com/docs/mcp)). For coding agents, install the bundled `gsab-js` skill below or point them at [llms.txt](https://gsab.ajmalaksar.com/llms.txt):
-
-```bash
-npx degit ajmalaksar25/gsab-js/skills/gsab-js ~/.claude/skills/gsab-js
-```
+- **Writing code with gsab-js:** run `npx degit ajmalaksar25/gsab-js/skills/gsab-js ~/.claude/skills/gsab-js`, or read [llms.txt](https://gsab.ajmalaksar.com/llms.txt). Add `.md` to a docs page's address to get it as Markdown.
+- **Working in your sheets:** use the [MCP server](https://gsab.ajmalaksar.com/docs/mcp) in the Python package.
 
 ## When not to use it
 
-- Large data: Google Sheets holds up to 20 million cells or 100 MB per spreadsheet. `read()` pulls the whole tab into your process before filtering.
-- Two people changing the same rows: Adding rows at the same time is safe because each insert adds its own rows. Updates and deletes use row positions read earlier, so concurrent deletes or inserts above a row can shift them.
-- Transactions: Google Sheets has no transactions, row locking, or atomic conditional writes. Primary key and unique checks are read-check-write, so concurrent inserts of the same new key can race.
-- High request rates: Google's default quota is 60 reads and 60 writes a minute per user, and 300 of each for a whole Google Cloud project.
-- Server-side joins: `query()` runs against one tab and cannot join tables. Join related tabs in your application code instead.
+Choose SQLite or PostgreSQL if you need transactions, more than about one request a second, or many programs changing the same rows. [See the limits](https://gsab.ajmalaksar.com/docs/introduction#when-not-to-use-it).
 
-If you need any of these, use SQLite for a single-server tool or PostgreSQL (such as Supabase or Neon) for multi-writer apps.
-
-## Releases and license
+---
 
 [Changelog](https://github.com/ajmalaksar25/gsab-js/blob/master/CHANGELOG.md) | [Roadmap](https://github.com/ajmalaksar25/gsab/blob/master/ROADMAP.md) | [MIT License](https://github.com/ajmalaksar25/gsab-js/blob/master/LICENSE). gsab-js is an independent project, not affiliated with Google LLC.
