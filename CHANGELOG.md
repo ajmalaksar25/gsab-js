@@ -14,7 +14,14 @@
 - **Publish to web links** — `parseSheetId()` and `connect()` now throw `ValidationError` for `/d/e/…` links. They used to take `e` as the spreadsheet id. Copy the link from the address bar or Share.
 - **Cancelled sign-in** — `loopbackAuth()` and `npx gsab-js env` now throw an `AuthError` that says so when Google sign-in is cancelled or fails. It used to be a plain `Error: access_denied`.
 
-- `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field.
+### Charts
+
+- **`chart()`** — `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field.
+
+### Encryption
+
+- **Encrypted fields** — set `encrypted: true` on a field and pass `{ encryptionKey }` to `.sheet()` to share encrypted cells with Python `gsab`. Node can use `ENCRYPTION_KEY` instead. A missing key or unreadable cell throws `EncryptionError`. Keep the key out of public browser code.
+- **Queries** — filter and sort encrypted values with `read()`. `select().run()` decrypts its results, but `where()` and `orderBy()` reject encrypted fields. Raw `query()` returns ciphertext.
 
 ## 0.5.0 — 2026-12-31
 

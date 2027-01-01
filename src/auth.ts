@@ -1,3 +1,4 @@
+import { base64ToBytes, bytesToBase64Url, getCrypto } from "./crypto";
 import type { Credentials } from "./connection";
 import { AuthError } from "./errors";
 
@@ -8,26 +9,6 @@ const EXPIRY_MARGIN_MS = 60_000;
 
 function env(name: string): string | undefined {
   return typeof process !== "undefined" ? process.env?.[name] : undefined;
-}
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  const g = globalThis as Record<string, any>;
-  if (typeof g.Buffer !== "undefined") return g.Buffer.from(bytes).toString("base64url");
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function base64ToBytes(base64: string): Uint8Array {
-  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-  const g = globalThis as Record<string, any>;
-  if (typeof g.Buffer !== "undefined") return new Uint8Array(g.Buffer.from(padded, "base64"));
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
 }
 
 function jsonToBase64Url(value: unknown): string {
@@ -243,20 +224,8 @@ function pemToDer(pem: string): Uint8Array {
   return base64ToBytes(body);
 }
 
-async function getSubtle(): Promise<SubtleCrypto> {
-  if (globalThis.crypto?.subtle) return globalThis.crypto.subtle;
-  // Node 18 exposes Web Crypto via node:crypto rather than globalThis.crypto.
-  // Keep the specifier dynamic so Edge bundlers never see a static node: import.
-  if (typeof process !== "undefined" && process.versions?.node) {
-    const specifier = ["node", "crypto"].join(":");
-    const mod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ specifier)) as { webcrypto?: { subtle?: SubtleCrypto } };
-    if (mod.webcrypto?.subtle) return mod.webcrypto.subtle;
-  }
-  throw new AuthError("Web Crypto (crypto.subtle) is unavailable in this runtime.");
-}
-
 async function importPrivateKey(pem: string): Promise<CryptoKey> {
-  const subtle = await getSubtle();
+  const subtle = (await getCrypto()).subtle;
   try {
     return await subtle.importKey(
       "pkcs8",
@@ -296,7 +265,7 @@ export function serviceAccountAuth(opts: ServiceAccountAuthOptions = {}): Creden
       exp: now + DEFAULT_TOKEN_LIFETIME_S,
     });
     const unsigned = `${header}.${claims}`;
-    const subtle = await getSubtle();
+    const subtle = (await getCrypto()).subtle;
     const signature = await subtle.sign("RSASSA-PKCS1-v1_5", signingKey, new TextEncoder().encode(unsigned));
     return `${unsigned}.${bytesToBase64Url(new Uint8Array(signature))}`;
   };

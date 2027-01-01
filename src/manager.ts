@@ -1,11 +1,12 @@
 import { chartRequest, prepareChart, type ChartOptions } from "./charts";
-import { coerceRows, coerceValue, equalTo, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
+import { coerceRows, coerceValue, equalTo, recordToRow, rowToRecord, stableStringify, toFieldCell } from "./coerce";
 import { diffKeepingUnchanged, rowKey } from "./diff";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
 import type { GvizOptions } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
 import type { ApiOptions } from "./rest";
+import { fieldEncryption } from "./encryption";
 import { sleep } from "./util";
 import { applyDefaults, validateRecord } from "./validate";
 import type { SheetConnection } from "./connection";
@@ -119,6 +120,8 @@ export interface DeleteOptions<TRow extends Row = Row> extends UpdateOptions<TRo
 }
 
 export interface SheetManagerOptions {
+  /** Fernet key for encrypted fields (32 bytes encoded as URL-safe base64). */
+  encryptionKey?: string;
   policy?: AccessPolicy | AccessPolicyOptions;
   /** Standard Schema validator used for writes and for parsing read rows. */
   validator?: StandardSchemaV1<any, any>;
@@ -159,6 +162,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _createdIds: Set<string> = new Set();
   private _gidCache = new Map<string, number>();
   private _schemalessTab?: string;
+  #cipher?: ReturnType<typeof fieldEncryption>;
+  readonly _decodeQueryRows?: (rows: Row[]) => Promise<void>;
   private validator?: StandardSchemaV1<any, any>;
 
   constructor(
@@ -172,6 +177,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     this.policy =
       normalizeAccessPolicy(options.policy) ?? normalizeAccessPolicy(connection.policy) ?? new AccessPolicy();
     this.validator = options.validator ?? options.validate;
+    if (schema?.encryptedFields.length) {
+      const cipher = fieldEncryption(options.encryptionKey);
+      this.#cipher = cipher;
+      this._decodeQueryRows = async (rows) => {
+        await cipher(rows, schema.encryptedFields, "decrypt");
+        coerceRows(rows, schema);
+      };
+    }
   }
 
   /** Set/replace the Standard Schema validator and return this manager (used by withValidator()). */
@@ -311,7 +324,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   private async _validateStandard(value: unknown, context: string): Promise<Row> {
     if (!this.validator) return value as Row;
-    const parsed = await validateStandardSchema(this.validator, value, context);
+    let parsed: unknown;
+    try {
+      parsed = await validateStandardSchema(this.validator, value, context);
+    } catch (error) {
+      if (this.#cipher) throw new ValidationError(`${context} validation failed.`);
+      throw error;
+    }
     if (!isRecord(parsed)) {
       throw new ValidationError(`${context} validation failed: the validator output must be an object row.`);
     }
@@ -339,6 +358,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   async _parseReadRows(rows: Row[], context = "read row"): Promise<TRow[]> {
+    if (this._decodeQueryRows) await this._decodeQueryRows(rows);
+    else coerceRows(rows, this.schema);
     if (!this.validator) return rows as TRow[];
     const out: TRow[] = [];
     for (let i = 0; i < rows.length; i++) {
@@ -362,7 +383,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
       dropUnlabeled: true,
       signal: opts.signal,
     });
-    let rows: Row[] = await this._parseReadRows(coerceRows(raw, this.schema));
+    let rows: Row[] = await this._parseReadRows(raw);
     if (filters) rows = rows.filter(rowMatcher(filters, this.schema));
     if (sortTerms.length) rows = sortRows(rows, sortTerms);
     if (opts.offset) rows = rows.slice(opts.offset);
@@ -465,7 +486,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const headers = blankRow(values[0]) ? [] : values[0].map(String);
     const names = headers.length ? headers : (this.schema?.fieldNames ?? []);
     const rows: GridRow<TRow>[] = [];
-    values.slice(1).forEach((cells, i) => {
+    const data = values.slice(1);
+    if (this.#cipher && data.length) await this.#cipher(data, this._encryptedColumns(names), "decrypt");
+    data.forEach((cells, i) => {
       if (blankRow(cells)) return;
       rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, names, this.schema) as TRow });
     });
@@ -513,8 +536,16 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     );
   }
 
-  private async _append(rows: WrittenCell[][]): Promise<void> {
-    for (const values of chunks(rows, WRITE_CHUNK_SIZE)) {
+  private _encryptedColumns(headers: string[]): number[] {
+    return headers.flatMap((name, i) => this.schema?.fields[name]?.encrypted ? [i] : []);
+  }
+
+  private async _append(headers: string[], rows: WrittenCell[][]): Promise<void> {
+    for (let values of chunks(rows, WRITE_CHUNK_SIZE)) {
+      if (this.#cipher) {
+        values = values.map((row) => row.slice());
+        await this.#cipher(values, this._encryptedColumns(headers), "encrypt");
+      }
       await this._sheets(
         this._valuesUrl(this._range("A1"), ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"),
         { method: "POST", body: { values } },
@@ -532,18 +563,20 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _writeUpdates(headers: string[], updatesByRow: ReadonlyMap<number, Row>): Promise<void> {
-    await this._batchWrite([...updatesByRow].flatMap(([row, fields]) => this._cellWrites(headers, row, fields)));
+    const encrypted: WrittenCell[][] | undefined = this.#cipher ? [] : undefined;
+    const data = [...updatesByRow].flatMap(([row, fields]) => this._cellWrites(headers, row, fields, encrypted));
+    if (this.#cipher && encrypted?.length) await this.#cipher<number>(encrypted, [0], "encrypt");
+    await this._batchWrite(data);
   }
 
-  private _cellWrites(headers: string[], rowIndex: number, fields: Row): CellWrite[] {
-    return headers.flatMap((field, column) =>
-      Object.hasOwn(fields, field)
-        ? [{
-            range: this._range(`${colLetter(column)}${rowIndex}`),
-            values: [[toCell(fields[field], this.schema?.fields[field]?.type)]],
-          }]
-        : [],
-    );
+  private _cellWrites(headers: string[], rowIndex: number, fields: Row, encrypted?: WrittenCell[][]): CellWrite[] {
+    return headers.flatMap((field, column) => {
+      if (!Object.hasOwn(fields, field)) return [];
+      const def = this.schema?.fields[field];
+      const cell = [toFieldCell(fields[field], def)];
+      if (def?.encrypted) encrypted?.push(cell);
+      return [{ range: this._range(`${colLetter(column)}${rowIndex}`), values: [cell] }];
+    });
   }
 
   private async _writeHeaders(start = 0, names = this.schema?.fieldNames): Promise<void> {
@@ -577,8 +610,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const row = rowToRecord(cells[0]!, headers, this.schema);
     delete row[UNLABELED_COLUMN];
     const alreadyWritten = row as TRow;
-    const [stored] = await this._parseReadRows([row]).catch(() => [alreadyWritten]);
-    return stored!;
+    if (!this.validator) return alreadyWritten;
+    return this._validateStandard(row, "read row 1").catch(() => alreadyWritten) as Promise<TRow>;
   }
 
   /** Append many rows in one call; returns the count. Enforces `unique`/`primaryKey`. */
@@ -600,7 +633,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     assertUniqueInsertValues(grid.rows, prepared, this.schema);
     const headers = await this._ensureHeaders(grid, prepared);
     const cells = prepared.map((r) => recordToRow(r, headers, this.schema));
-    await this._append(cells);
+    await this._append(headers, cells);
     this.policy.emit({ op: "insert", sheet_id: this._id, count: prepared.length });
     return { headers, cells };
   }
@@ -773,7 +806,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     assertUniqueFinalStates({ schema: this.schema, rows: grid.rows, updatesByRow, inserts: toAppend, operation: "upsert" });
     const headers = await this._ensureHeaders(grid, [...updatesByRow.values(), ...toAppend]);
     await this._writeUpdates(headers, updatesByRow);
-    await this._append(toAppend.map((r) => recordToRow(r, headers, this.schema)));
+    await this._append(headers, toAppend.map((r) => recordToRow(r, headers, this.schema)));
     const result = { inserted: toAppend.length, updated: updatesByRow.size };
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;

@@ -16,23 +16,6 @@ import { Schema } from "../src/schema.ts";
 import { cellBatches, hasCellWrite, withSheets } from "./helpers.ts";
 import type { Call } from "./helpers.ts";
 
-test("Schema rejects encrypted fields instead of silently writing plaintext", () => {
-  assert.throws(
-    () =>
-      new Schema({
-        name: "users",
-        fields: {
-          id: { type: "integer", primaryKey: true },
-          secret: { type: "string", encrypted: true },
-        },
-      }),
-    (e: unknown) =>
-      e instanceof ValidationError &&
-      /not yet supported/.test((e as Error).message) &&
-      /secret/.test((e as Error).message),
-  );
-});
-
 test("Schema still accepts unencrypted fields and derives primary/unique fields", () => {
   const schema = new Schema({
     name: "users",
