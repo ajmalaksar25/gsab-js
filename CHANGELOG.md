@@ -2,7 +2,7 @@
 
 ## 0.6.1 — 2027-01-01
 
-- **Sheet size** — `gsab-js` now allows up to 20 million cells, Google's current limit for one spreadsheet.
+- **Sheet size** — the built-in limit for one spreadsheet is now Google's current 20 million cells.
 - **README** — now a short front page that links to the [docs](https://gsab.ajmalaksar.com/docs/javascript).
 
 ## 0.6.0 — 2027-01-01
