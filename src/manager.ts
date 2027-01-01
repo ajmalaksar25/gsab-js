@@ -10,7 +10,7 @@ import { fieldEncryption } from "./encryption";
 import { sleep } from "./util";
 import { applyDefaults, validateRecord } from "./validate";
 import type { SheetConnection } from "./connection";
-import { FieldType } from "./schema";
+import { FieldType, hasField } from "./schema";
 import type { Schema } from "./schema";
 import { AccessPolicy, normalizeAccessPolicy } from "./policy";
 import type { AccessPolicyOptions } from "./policy";
@@ -223,7 +223,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const { fields, fieldNames } = schema;
     // A compiled module used as `fields` also carries __esModule, which is not a definition.
     const added = Object.getOwnPropertyNames(fields).filter((n) => isRecord(fields[n]) && !fieldNames.includes(n));
-    const removed = fieldNames.filter((n) => !fields[n]);
+    const removed = fieldNames.filter((n) => !hasField(schema, n));
     if (added.length || removed.length) {
       throw new ValidationError(
         `The schema's fields changed after it was defined: ${[...added, ...removed].join(", ")}. ` +
@@ -312,7 +312,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _assertKnownFields(fields: string[], what: string): void {
     const { schema } = this;
     if (!schema) return;
-    const unknown = fields.filter((f) => !schema.fieldNames.includes(f) || !schema.fields[f]);
+    const unknown = fields.filter((f) => !hasField(schema, f));
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
@@ -344,7 +344,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _resolveKey(label: string, opts: { key?: string }): string {
     const key = opts.key ?? this.schema?.primaryKey;
     if (!key) throw new ValidationError(`${label} needs a key — set a primaryKey on the schema or pass { key }.`);
-    if (this.schema && !this.schema.fields[key]) {
+    if (this.schema && !hasField(this.schema, key)) {
       throw new ValidationError(`${label} unknown key field '${key}'. Fields: ${this.schema.fieldNames.join(", ")}.`);
     }
     return key;

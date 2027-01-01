@@ -1,5 +1,6 @@
 import { coerceValue, equalTo, isPlainObject, valuesEqual } from "./coerce";
 import { DuplicateKeyError, ValidationError } from "./errors";
+import { hasField } from "./schema";
 import type { FieldTypeName, Schema } from "./schema";
 
 export type Row = Record<string, unknown>;
@@ -147,7 +148,7 @@ export function normalizeSort(sort: string | readonly string[], schema?: Schema)
     }
     const desc = term.startsWith("-");
     const field = desc ? term.slice(1) : term;
-    if (schema && !schema.fields[field]) {
+    if (schema && !hasField(schema, field)) {
       throw new ValidationError(`Unknown sort field '${field}'. Fields: ${schema.fieldNames.join(", ")}.`);
     }
     return { field, desc };
@@ -176,7 +177,7 @@ export function normalizeProjection(fields: unknown, schema?: Schema): string[] 
     throw new ValidationError("fields must be a field name or an array of field names.");
   }
   for (const field of projection) {
-    if (typeof field !== "string" || (schema && !schema.fields[field])) {
+    if (typeof field !== "string" || (schema && !hasField(schema, field))) {
       throw new ValidationError(
         `Unknown projection field '${String(field)}'. Fields: ${schema ? schema.fieldNames.join(", ") : "(none)"}.`,
       );

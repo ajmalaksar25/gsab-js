@@ -370,6 +370,24 @@ test("a compiled module works as schema fields", async () => {
   });
 });
 
+test("names every object inherits are not fields", async () => {
+  for (const name of ["constructor", "toString"]) {
+    const users = makeSchema({ id: { type: "integer", primaryKey: true }, [name]: { type: "integer" } });
+    delete users.fields[name];
+    for (const schema of [users, makeSchema({ id: { type: "integer", primaryKey: true } })]) {
+      const manager = connection.sheet(schema);
+      await withSheets({ grid: [["id", name], [1, "1"]] }, async (calls) => {
+        await assert.rejects(manager.delete({ [name]: { $ne: 1 } }), ValidationError);
+        await assert.rejects(manager.read({ [name]: 1 }), ValidationError);
+        await assert.rejects(manager.read({}, { sort: name }), ValidationError);
+        await assert.rejects(manager.read({}, { fields: [name] }), ValidationError);
+        await assert.rejects(manager.upsert({ id: 1 }, { key: name }), ValidationError);
+        assert.equal(calls.length, 0);
+      });
+    }
+  }
+});
+
 test("a field removed after the schema was defined stops writes and filters on it", async () => {
   const removals: ((fields: Row) => void)[] = [(f) => { delete f.qty; }, (f) => { f.qty = undefined; }];
   for (const remove of removals) {
