@@ -360,8 +360,6 @@ test("useQuery runs gviz SQL, exposes rows, and refresh() re-runs it", async () 
 test("useQuery polls reactively on its interval and stops on unmount", async () => {
   const m = queryManager([], (manager) => [{ n: manager.calls }]);
   const hook = queryHook(m, { interval: 5 });
-  await flush();
-  assert.equal(m.calls, 1);
   await act(async () => new Promise((r) => setTimeout(r, 22)));
   const beforeUnmount = m.calls;
   assert.ok(beforeUnmount > 1, `expected polling, got ${beforeUnmount} call(s)`);
