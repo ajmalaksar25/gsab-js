@@ -108,6 +108,45 @@ returns `Record<string, unknown>` rows, writes to the tab it reads, and keeps nu
 booleans as they are. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
 
+## Encrypted fields
+
+Set `encrypted: true` on a field and pass a [Fernet key](https://cryptography.io/en/latest/fernet/)
+to `.sheet()`. Python `gsab` can read and write the same cells with the same key.
+
+```js
+const contacts = defineSchema({
+  name: "contacts",
+  fields: {
+    id: { type: "integer", primaryKey: true },
+    email: { type: "string", encrypted: true, unique: true },
+  },
+});
+
+const db = connect({ spreadsheetId, auth }).sheet(contacts, { encryptionKey });
+await db.insert({ id: 1, email: "ada@example.com" });
+const ada = await db.findOne({ email: "ada@example.com" });
+```
+
+For a new sheet, generate the key once with Python's `Fernet.generate_key().decode()`
+or Node's `randomBytes(32).toString("base64url") + "="` from `node:crypto`. Keep it in a
+secret store. In Node, omit `encryptionKey` to read `ENCRYPTION_KEY` from the environment.
+A missing or malformed key throws `EncryptionError` before any request. A wrong key, a
+damaged token or existing plaintext in an encrypted column throws `EncryptionError` on
+read. Marking a column encrypted does not convert old cells.
+
+**Keep the key on a server or in a tool only you run.** Anyone who can open a browser
+page that receives the key can get it. People with sheet access still see column names,
+row counts, empty cells, approximate lengths and [Fernet timestamps](https://cryptography.io/en/latest/fernet/).
+Sharing a sheet or exporting CSV exposes all unencrypted fields and the encrypted tokens.
+
+- Empty cells stay empty. All seven field types work, including JSON and dates.
+- Reads, validators, unique checks, upserts, polling and caches use decrypted values.
+  On encrypted sheets, validator errors omit the validator's message to protect row data.
+- Use `read(filters, { sort })` to filter or sort encrypted fields. You can select them
+  with `select().run()`, but `where()` and `orderBy()` reject them.
+- Raw `query()` returns ciphertext. Never put private values in SQL sent to Google.
+  `useQuery` decrypts result columns whose labels match encrypted fields before comparing rows.
+
 ## Standard Schema validation (Zod / Valibot / ArkType)
 
 gsab-js implements the [Standard Schema v1](https://standardschema.dev) structural interface
@@ -487,7 +526,7 @@ saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately no
 - A1 tab ranges are quoted and apostrophes escaped (`'Team''s Sheet'!A1`), including tabs
   with spaces.
 
-Errors subclass `GSABError` (`AuthError`, `ValidationError`, `DuplicateKeyError`,
+Errors subclass `GSABError` (`AuthError`, `EncryptionError`, `ValidationError`, `DuplicateKeyError`,
 `NotFoundError`, `PermissionDeniedError`, `QuotaExceededError`, `APIError`, `PolicyError`) and carry
 plain-language remediation. The Sheets/Drive API retry layer retries transient status codes
 and rate-limit 403s for idempotent requests only; non-idempotent POSTs are never retried

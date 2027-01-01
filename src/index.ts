@@ -40,6 +40,7 @@ export type {
 export {
   GSABError,
   AuthError,
+  EncryptionError,
   ConnectionError,
   NotFoundError,
   PermissionDeniedError,

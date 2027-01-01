@@ -193,6 +193,10 @@ export function projectRows(rows: Row[], projection: readonly string[]): Row[] {
   });
 }
 
+function uniqueDetail(schema: Schema, field: string, value: unknown): string {
+  return schema.fields[field].encrypted ? "" : `: ${JSON.stringify(value)}`;
+}
+
 function canonicalUniqueValue(schema: Schema, field: string, value: unknown): string | null {
   if (value == null || value === "") return null;
   return JSON.stringify(coerceValue(value, schema.fields[field].type));
@@ -216,7 +220,7 @@ export function assertUniqueInsertValues(existing: readonly GridRow[], incoming:
       if (canon == null) return;
       if (seen.has(canon)) {
         throw new DuplicateKeyError(
-          `Duplicate value for unique field '${field}': ${JSON.stringify(incoming[i][field])}. Use upsert().`,
+          `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, incoming[i][field])}. Use upsert().`,
         );
       }
       seen.add(canon);
@@ -250,8 +254,8 @@ export function assertUniqueFinalStates(args: {
       if (count > 1) {
         throw new DuplicateKeyError(
           operation === "upsert"
-            ? `Duplicate value for unique field '${field}': ${JSON.stringify(value)} appears more than once in this batch.`
-            : `Cannot set unique field '${field}' to the same value on ${count} rows (${canon}).`,
+            ? `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, value)} appears more than once in this batch.`
+            : `Cannot set unique field '${field}' to the same value on ${count} rows${schema.fields[field].encrypted ? "" : ` (${canon})`}.`,
         );
       }
     }
@@ -264,7 +268,7 @@ export function assertUniqueFinalStates(args: {
     for (const [canon, { value }] of assigned) {
       if (taken.has(canon)) {
         throw new DuplicateKeyError(
-          `Duplicate value for unique field '${field}': ${JSON.stringify(value)}` +
+          `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, value)}` +
             (operation === "upsert" ? " already exists." : "."),
         );
       }

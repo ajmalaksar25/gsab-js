@@ -48,6 +48,21 @@ Plain object schemas, `new Schema(...)`, and schemaless `.sheet()` remain valid;
 are `Record<string, unknown>`, live in the first tab, and keep numbers/booleans. `InferRow<typeof users>` and `InferInsert<typeof users>` are
 exported when a manual annotation is unavoidable.
 
+## Encrypted fields
+
+Use `{ type: "string", encrypted: true }` (any field type works) and
+`connect({ spreadsheetId, auth }).sheet(schema, { encryptionKey })`. Supply the same
+Fernet key as Python `gsab` (32 random bytes in padded URL-safe base64). Node also
+reads `ENCRYPTION_KEY`. Keep the key on a server or in a tool only you run. Anyone who
+opens a page that receives it can get the key. Sheet viewers can see headers, row
+counts, blank cells and unencrypted fields.
+
+`EncryptionError` means a missing or malformed key at setup, or a cell that cannot
+be decrypted. Existing plaintext needs migration. Use `read()` for filters and sort
+on encrypted fields. `select().where()` and `orderBy()` reject them. `select().run()`,
+caches and hooks decrypt matching columns. Raw `query()` and CSV return ciphertext.
+Keep private values out of SQL, logs and validator messages.
+
 ## Authed CRUD (Node local dev)
 
 ```js
@@ -246,7 +261,7 @@ const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   earlier chunks applied. `delete()` coalesces contiguous rows and deletes bottom-up.
 - Use `bulkUpsert()` for imports/sync jobs; use an `AccessPolicy` for agent-facing or
   production managers, and require `confirmDestructive` anywhere deletes are possible.
-- Errors subclass `GSABError` (AuthError, ValidationError, DuplicateKeyError, NotFoundError,
+- Errors subclass `GSABError` (AuthError, EncryptionError, ValidationError, DuplicateKeyError, NotFoundError,
   PermissionDeniedError, QuotaExceededError, APIError, PolicyError) — messages state the fix; surface them.
 - Rate limits: ~60 reads+writes/min/user on Google's API. Poll at ≥2000ms; share one
   `createCache` rather than N pollers.

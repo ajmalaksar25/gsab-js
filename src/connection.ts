@@ -57,6 +57,8 @@ export interface ConnectOptions {
 }
 
 export interface SheetOptions<V extends StandardSchemaV1<any, any> = StandardSchemaV1<any, any>> {
+  /** Fernet key for encrypted fields (32 bytes encoded as URL-safe base64). */
+  encryptionKey?: string;
   /** Override the connection policy for this one manager. */
   policy?: AccessPolicy | AccessPolicyOptions;
   /** Standard Schema v1 validator for writes and typed/parsed reads. */

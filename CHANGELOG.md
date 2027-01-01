@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Set `encrypted: true` on a field and pass `{ encryptionKey }` to `.sheet()` to share
+  encrypted cells with Python `gsab`. Node can use `ENCRYPTION_KEY`. A missing key or
+  unreadable cell raises `EncryptionError`. Keep the key out of public browser code.
+- Filter and sort encrypted values with `read()`. `select().run()` decrypts results,
+  but `where()` and `orderBy()` reject encrypted fields. Raw `query()` returns ciphertext.
+
 ## 0.5.0 — 2026-12-31
 
 Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.

@@ -14,7 +14,9 @@ import { createRoot } from "react-dom/client";
 import { createCache } from "../src/cache.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 import type { UseSheetResult } from "../src/react.ts";
-import { fakeManager } from "./helpers.ts";
+import { fakeManager, withSheets } from "./helpers.ts";
+import { connect } from "../src/index.ts";
+import { importFernet } from "../src/fernet.ts";
 
 const mountedHooks: Array<{ unmount(): void }> = [];
 const sharedCaches: Array<{ stop(): void }> = [];
@@ -579,4 +581,26 @@ test("an invalid Date in a filter matches nothing instead of crashing the render
   await flush();
   assert.equal(hook.current.error, undefined);
   assert.deepEqual(hook.current.rows, []);
+});
+
+test("useSheet and useQuery keep the same rows when only the encrypted cells' IVs change", async () => {
+  const encryptionKey = "A".repeat(43) + "=";
+  const cipher = await importFernet(encryptionKey);
+  const manager = connect("mock").sheet({
+    name: "users", fields: { id: { type: "integer" }, name: { type: "string", encrypted: true } },
+  }, { encryptionKey });
+  const gvizRows = [[1, await cipher.encrypt('"Ada"')]];
+  await withSheets({ headers: ["id", "name"], gvizRows }, async () => {
+    const sheet = sheetHook(manager);
+    const query = renderHook(() => useQuery(manager, "SELECT *", { interval: 0 }));
+    await refresh(sheet);
+    await refresh(query);
+    const first = [sheet.current.rows, query.current.rows];
+    for (const rows of first) assert.deepEqual(rows, [{ id: 1, name: "Ada" }]);
+    gvizRows[0][1] = await cipher.encrypt('"Ada"');
+    await refresh(sheet);
+    await refresh(query);
+    assert.equal(sheet.current.rows, first[0]);
+    assert.equal(query.current.rows, first[1]);
+  });
 });

@@ -6,6 +6,7 @@ export class GSABError extends Error {
     this.name = new.target.name;
   }
 }
+export class EncryptionError extends GSABError {}
 export class AuthError extends GSABError {}
 export class ConnectionError extends GSABError {}
 export class NotFoundError extends GSABError {}

@@ -212,7 +212,7 @@ export interface UseQueryResult<TRow extends Row = Row> {
 
 /** Subscribe a component to a reactive server-side gviz SQL query. */
 export function useQuery<TRow extends Row = Row>(
-  manager: Pick<SheetManager<any, any>, "query">,
+  manager: Pick<SheetManager<any, any>, "query" | "_decodeQueryRows">,
   sql: string,
   opts: UseQueryOptions<TRow> = {},
 ): UseQueryResult<TRow> {
@@ -233,6 +233,7 @@ export function useQuery<TRow extends Row = Row>(
     const id = ++request.current;
     try {
       const rows = (await manager.query(sql)) as TRow[];
+      if (manager._decodeQueryRows) await manager._decodeQueryRows(rows);
       if (id !== request.current) return;
       const shown = latest.current;
       if (!shown.loading && shown.error === undefined && sameJson(rows, shown.rows)) return;
