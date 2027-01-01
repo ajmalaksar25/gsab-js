@@ -1,5 +1,5 @@
 import { FieldType } from "./schema";
-import type { FieldTypeName, Schema } from "./schema";
+import type { FieldDef, FieldTypeName, Schema } from "./schema";
 
 const TRUTHY = new Set(["true", "1", "yes"]);
 export const BOOLEAN_WORDS: ReadonlySet<string> = new Set([...TRUTHY, "false", "0", "no"]);
@@ -56,12 +56,16 @@ export function fromCell(value: unknown, type?: FieldTypeName): unknown {
   }
 }
 
+export function toFieldCell(value: unknown, field?: FieldDef): string | number | boolean {
+  return value === "" && field?.encrypted ? "" : toCell(value, field?.type);
+}
+
 export function recordToRow(
   record: Record<string, unknown>,
   headers: string[],
   schema?: Schema,
 ): (string | number | boolean)[] {
-  return headers.map((h) => toCell(record[h], schema?.fields[h]?.type));
+  return headers.map((h) => toFieldCell(record[h], schema?.fields[h]));
 }
 
 export function rowToRecord(
@@ -103,6 +107,7 @@ export function stableStringify(v: unknown): string {
       .join(",")}}`;
   }
   if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
+  if (typeof v === "number") return String(v);
   if (v instanceof Date) return `Date(${v.getTime()})`;
   if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
   return JSON.stringify(v) ?? "undefined";

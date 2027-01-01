@@ -92,6 +92,12 @@ async function compileTimeApiTypes() {
   await db.insert({ id: 1 });
 
   await db.update({ id: 1 }, { plan: "pro", age: 36 });
+  await db.update({ id: 1 }, { age: 36 }, { expect: { age: null } });
+  await db.delete({ id: 1 }, { confirm: true, expect: { plan: "free" } });
+  // @ts-expect-error expect takes row values
+  await db.update({ id: 1 }, { age: 36 }, { expect: { age: "35" } });
+  // @ts-expect-error expect takes known fields
+  await db.delete({ id: 1 }, { expect: { emial: "ada@x" } });
   // @ts-expect-error update data is schema-typed too
   await db.update({ id: 1 }, { plan: 3 });
 
@@ -148,6 +154,9 @@ function compileTimeReactTypes() {
     // @ts-expect-error update through the hook is typed too
     await sheet.update({ id: 1 }, { plan: 3 });
     const shared = useSheet(createCache(db));
+    await shared.update({ id: 1 }, { age: 36 }, { expect: { age: 35 } });
+    // @ts-expect-error a shared cache keeps the expected row type
+    await shared.delete({ id: 1 }, { expect: { active: 1 } });
     await shared.insert({ id: 1, name: "Ada" });
     // @ts-expect-error a shared cache keeps the insert shape
     await shared.insert({ id: 1 });

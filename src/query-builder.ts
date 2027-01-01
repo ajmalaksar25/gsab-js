@@ -1,4 +1,4 @@
-import { coerceRows, toCell } from "./coerce";
+import { toCell } from "./coerce";
 import { ValidationError } from "./errors";
 import { FieldType } from "./schema";
 import type { Row, SheetManager } from "./manager";
@@ -109,6 +109,14 @@ export class QueryBuilder<TRow extends Row = Row> {
     this.fields = [...fields];
   }
 
+  private assertQueryable(field: string): void {
+    this.manager.column(field);
+    this.manager._assertSameEncryption();
+    if (this.manager.schema?.fields[field]?.encrypted) {
+      throw new ValidationError(`Google cannot filter or sort encrypted field '${field}'. Use read() instead.`);
+    }
+  }
+
   private literal(field: string, value: unknown): string {
     const type = this.manager.schema?.fields[field]?.type;
     const storedAsIsoText = type === FieldType.DATE || type === FieldType.DATETIME;
@@ -120,7 +128,7 @@ export class QueryBuilder<TRow extends Row = Row> {
   /** Add one ANDed condition. `is_null` and `is_not_null` take no value. */
   where(field: keyof TRow & string, op: QueryOperator, value?: unknown): this {
     if (!OPERATORS.has(op)) throw new ValidationError(`Unknown query operator: ${op}.`);
-    this.manager.column(field);
+    this.assertQueryable(field);
     if (op === "is_null" || op === "is_not_null") {
       if (value !== undefined && value !== null) {
         throw new ValidationError(`${op} does not take a comparison value.`);
@@ -147,7 +155,7 @@ export class QueryBuilder<TRow extends Row = Row> {
   /** Append a sort term (ascending by default; pass true for descending). */
   orderBy(field: keyof TRow & string, desc = false): this {
     if (typeof desc !== "boolean") throw new ValidationError("Query orderBy desc must be a boolean.");
-    this.manager.column(field);
+    this.assertQueryable(field);
     this.orders.push((column) => `${column(field)}${desc ? " DESC" : ""}`);
     return this;
   }
@@ -183,7 +191,7 @@ export class QueryBuilder<TRow extends Row = Row> {
   async run(opts: { signal?: AbortSignal } = {}): Promise<TRow[]> {
     const namesColumns = this.fields.length || this.wheres.length || this.orders.length;
     const sql = namesColumns ? this.render(await this.manager._liveColumns(opts.signal)) : this.toSql();
-    const rows = coerceRows(await this.manager.query(sql, opts), this.manager.schema);
+    const rows = await this.manager.query(sql, opts);
     return this.manager._parseReadRows(rows, "query row");
   }
 }

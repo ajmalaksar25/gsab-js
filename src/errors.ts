@@ -6,6 +6,7 @@ export class GSABError extends Error {
     this.name = new.target.name;
   }
 }
+export class EncryptionError extends GSABError {}
 export class AuthError extends GSABError {}
 export class ConnectionError extends GSABError {}
 export class NotFoundError extends GSABError {}
@@ -13,6 +14,15 @@ export class PermissionDeniedError extends GSABError {}
 export class QuotaExceededError extends GSABError {}
 export class ValidationError extends GSABError {}
 export class DuplicateKeyError extends GSABError {}
+export class ConflictError extends GSABError {
+  /** Current rows that differ. Not enumerable, so logging the error does not print decrypted values. */
+  declare readonly conflicts: Record<string, unknown>[];
+
+  constructor(conflicts: Record<string, unknown>[]) {
+    super("Some matching rows differ from the expected values. Nothing was written. Re-read the rows and try again.");
+    Object.defineProperty(this, "conflicts", { value: conflicts });
+  }
+}
 export class APIError extends GSABError {}
 export class PolicyError extends GSABError {}
 

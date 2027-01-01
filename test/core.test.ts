@@ -16,23 +16,6 @@ import { Schema } from "../src/schema.ts";
 import { cellBatches, hasCellWrite, withSheets } from "./helpers.ts";
 import type { Call } from "./helpers.ts";
 
-test("Schema rejects encrypted fields instead of silently writing plaintext", () => {
-  assert.throws(
-    () =>
-      new Schema({
-        name: "users",
-        fields: {
-          id: { type: "integer", primaryKey: true },
-          secret: { type: "string", encrypted: true },
-        },
-      }),
-    (e: unknown) =>
-      e instanceof ValidationError &&
-      /not yet supported/.test((e as Error).message) &&
-      /secret/.test((e as Error).message),
-  );
-});
-
 test("Schema still accepts unencrypted fields and derives primary/unique fields", () => {
   const schema = new Schema({
     name: "users",
@@ -50,7 +33,17 @@ test("parseSheetId extracts the complete id segment from a Google Sheets URL", (
   const id = "1abcDEF-_xyz";
   assert.equal(parseSheetId(`https://docs.google.com/spreadsheets/d/${id}/edit#gid=0`), id);
   assert.equal(parseSheetId(`https://docs.google.com/spreadsheets/u/0/d/${id}/edit?usp=sharing`), id);
+  assert.equal(parseSheetId(`https://docs.google.com/a/example.org/spreadsheets/d/${id}/edit`), id);
   assert.equal(parseSheetId(id), id);
+});
+
+test("Publish to web links explain where to find the spreadsheet link", () => {
+  for (const path of ["spreadsheets", "spreadsheets/u/0", "a/example.org/spreadsheets"]) {
+    for (const suffix of ["pubhtml#gid=1", "pub?output=csv", "embed"]) {
+      const url = `https://docs.google.com/${path}/d/e/2PACX-123/${suffix}`;
+      assert.throws(() => parseSheetId(url), { name: "ValidationError", message: /address bar.*Share/i });
+    }
+  }
 });
 
 test("parseSheetId rejects malformed ids instead of allowing path/query injection", () => {

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -118,6 +121,28 @@ test("loopbackAuth maps an invalid client_secret.json to AuthError, not a raw Sy
     () => loopbackAuth(paths),
     (e: unknown) => e instanceof AuthError && /not valid JSON/.test((e as Error).message),
   );
+});
+
+test("cancelling in the browser is an AuthError and saves nothing", { timeout: 10_000 }, async (t) => {
+  t.mock.method(childProcess, "spawn", () => ({ unref() {} }));
+  let answer = "access_denied";
+  const createServer = http.createServer;
+  t.mock.method(http, "createServer", (handler: http.RequestListener) => {
+    const server = createServer(handler);
+    server.on("listening", () => {
+      const { port } = server.address() as AddressInfo;
+      http.get(`http://localhost:${port}/?error=${answer}`).on("error", () => {});
+    });
+    return server;
+  });
+  const dir = tempDir(t);
+  const paths = { clientSecretPath: join(dir, "client_secret.json"), tokenPath: join(dir, "token.json") };
+  const installed = { client_id: "x", client_secret: "y", redirect_uris: ["http://localhost"] };
+  writeFileSync(paths.clientSecretPath, JSON.stringify({ installed }));
+  await assert.rejects(() => loopbackAuth(paths), { name: "AuthError", message: /cancelled in the browser/ });
+  answer = "server_error";
+  await assert.rejects(() => loopbackAuth(paths), { name: "AuthError", message: /sign-in failed: server_error/ });
+  assert.equal(existsSync(paths.tokenPath), false);
 });
 
 const CRED_VARS = ["GSAB_CLIENT_ID", "GSAB_CLIENT_SECRET", "GSAB_REFRESH_TOKEN", "GSAB_CREDENTIALS"];

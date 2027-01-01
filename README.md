@@ -40,6 +40,9 @@ for await (const change of db.watch({ interval: 2000 })) {
 }
 ```
 
+Copy the link from the address bar or **Share**. A **Publish to web** link
+(`…/d/e/…`) lacks the spreadsheet id and throws `ValidationError`.
+
 Without a schema, `.sheet()` reads and writes the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
 there is none. A schema's name always wins over the `gid`.
 
@@ -57,6 +60,11 @@ await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true });
 `$or` works wherever a filter object does (`read`, `findOne`, `count`, `update`, `delete`,
 `watch`, caches and hooks), and is applied in your process, not by Google. `{ $or: [] }` matches
 no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
+
+With a schema, an unknown filter field throws `ValidationError` before any request, even
+inside `$or`. `useSheet` reports a bad read filter in `error`. With a shared cache, set
+`filters` on `createCache()`. Without a schema, filters can use any field name. With a validator,
+read filters can too, because a validator can add fields.
 
 `update()` and `delete()` need at least one condition, so a blank filter can't wipe the sheet. To
 take every row on purpose, call `updateAll(updates)` or `deleteAll()`.
@@ -107,6 +115,45 @@ Plain object schemas and `new Schema(...)` remain supported; schemaless `.sheet(
 returns `Record<string, unknown>` rows, writes to the tab it reads, and keeps numbers and
 booleans as they are. For manual type plumbing, `InferRow<typeof users>`
 and `InferInsert<typeof users>` are exported.
+
+## Encrypted fields
+
+Set `encrypted: true` on a field and pass a [Fernet key](https://cryptography.io/en/latest/fernet/)
+to `.sheet()`. Python `gsab` can read and write the same cells with the same key.
+
+```js
+const contacts = defineSchema({
+  name: "contacts",
+  fields: {
+    id: { type: "integer", primaryKey: true },
+    email: { type: "string", encrypted: true, unique: true },
+  },
+});
+
+const db = connect({ spreadsheetId, auth }).sheet(contacts, { encryptionKey });
+await db.insert({ id: 1, email: "ada@example.com" });
+const ada = await db.findOne({ email: "ada@example.com" });
+```
+
+For a new sheet, generate the key once with Python's `Fernet.generate_key().decode()`
+or Node's `randomBytes(32).toString("base64url") + "="` from `node:crypto`. Keep it in a
+secret store. In Node, omit `encryptionKey` to read `ENCRYPTION_KEY` from the environment.
+A missing or malformed key throws `EncryptionError` before any request. A wrong key, a
+damaged token or existing plaintext in an encrypted column throws `EncryptionError` on
+read. Marking a column encrypted does not convert old cells.
+
+**Keep the key on a server or in a tool only you run.** Anyone who can open a browser
+page that receives the key can get it. People with sheet access still see column names,
+row counts, empty cells, approximate lengths and [Fernet timestamps](https://cryptography.io/en/latest/fernet/).
+Sharing a sheet or exporting CSV exposes all unencrypted fields and the encrypted tokens.
+
+- Empty cells stay empty. All seven field types work, including JSON and dates.
+- Reads, validators, unique checks, upserts, polling and caches use decrypted values.
+  On encrypted sheets, validator errors omit the validator's message to protect row data.
+- Use `read(filters, { sort })` to filter or sort encrypted fields. You can select them
+  with `select().run()`, but `where()` and `orderBy()` reject them.
+- Raw `query()` returns ciphertext. Never put private values in SQL sent to Google.
+  `useQuery` decrypts result columns whose labels match encrypted fields before comparing rows.
 
 ## Standard Schema validation (Zod / Valibot / ArkType)
 
@@ -333,6 +380,28 @@ button.onclick = async () => {
 You can also pass an initialized token client as `{ client }`. Browser OAuth needs the
 correct authorized JavaScript origins in Google Cloud Console.
 
+## Charts
+
+With write access, `chart()` adds a native chart to the tab and returns its numeric id.
+
+```js
+const chartId = await db.chart({
+  x: "month",
+  y: ["sales", "cost"],
+  kind: "line",
+  title: "Sales and costs by month",
+});
+```
+
+Use field names for `x` and `y`. Pass one name or a list for `y`. Pie charts take exactly
+one series. Kinds are case-insensitive and include `column` (default), `bar`, `line`, `area`,
+`scatter`, `combo`, `stepped_area` and `pie`. `combo` draws the first field as columns and
+the others as lines.
+
+The title defaults to the tab name. The chart starts in row 1 with one blank column
+after the data. Set `anchorCol` to choose a column (`0` is A). Each call adds a new
+chart, so check the tab before retrying a failed request.
+
 ## Ergonomic reads, lookup helpers, and safe queries
 
 `read()` remains backwards-compatible and now supports pagination, sorting, and projection:
@@ -353,6 +422,16 @@ const byEmail = await db.get("ada@example.com", { key: "email" });
 const firstPro = await db.findOne({ plan: "pro" });
 const total = await db.count({ active: true });
 const col = db.column("email");   // "G" for the seventh schema field (AA, AB, … after Z), in schema order
+```
+
+Use `columns()` to find the letters for `query()`. It reads the live header row on public
+and signed-in sheets, even without a schema. It skips blank headers and keeps the actual
+letters, including gaps.
+
+```js
+const tab = connect(SHEET_URL).sheet();
+await tab.columns(); // [{ name: "id", letter: "A" }, { name: "plan", letter: "C" }]
+await tab.query("SELECT A, C");
 ```
 
 For server-side filtering/sorting, `select()` builds injection-safe gviz SQL. Field names are
@@ -437,7 +516,7 @@ const strict = conn.sheet(users, { policy: new AccessPolicy({ readOnly: true }) 
 ```
 
 A read-only policy blocks every mutation (`createSheet`, tab lifecycle, inserts, updates,
-upserts, deletes, share/unshare, rename, delete). `allowedSheets` is checked before network
+upserts, deletes, charts, share/unshare, rename, delete). `allowedSheets` is checked before network
 calls (spreadsheets created by that manager are exempt). `confirmDestructive` requires
 `db.delete(filters, { confirm: true })` and `db.deleteSheet({ confirm: true })`. Violations
 throw `PolicyError`.
@@ -466,14 +545,36 @@ const policy = loadAccessPolicy("./gsab-policy.json");
 saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately not serialized
 ```
 
+## Check for edits before saving
+
+Pass the values you last saw as `expect` to `update()` or `delete()`. For example, upgrade
+a user only if their plan is still free, or delete a user only if they are still inactive.
+
+```js
+await db.update({ id: 1 }, { plan: "pro" }, { expect: { plan: "free" } });
+await db.delete({ id: 2 }, { expect: { active: false }, confirm: true });
+```
+
+Every matching row must have all the expected values. If any differ, the call writes
+nothing and throws `ConflictError`. The `error.conflicts` array holds the current rows that
+differ, in sheet order. Re-read before retrying. If no rows match the filter, the call
+returns `0`. The same options work through `useSheet`.
+
+Values compare by column type, as in filters. Use `null` for an empty cell. An empty
+`expect` or an unknown field throws `ValidationError`. Without a schema, the header
+names determine which fields you can check.
+
+The check uses the write's existing read. **Sheets has no conditional write.** An edit
+between the check and the write can still be missed.
+
 ## Sheets API behavior and concurrency notes
 
 - Writes go to the column whose live header matches the field, so columns can be reordered or
   added by hand. A schema field with no column yet gets one to the right of the existing data,
   and an empty tab gets the schema's header row first.
 - `update()` and the update branch of `upsert()` write only the **changed cells**, so two
-  clients editing *different fields of the same row* don't clobber each other. A true
-  same-cell edit is last-write-wins.
+  clients editing *different fields of the same row* don't clobber each other. Without
+  `expect`, the last write to a cell wins.
 - Large `bulkInsert()` and `values:batchUpdate` writes are chunked (500 rows/ranges per
   request) to stay well below Sheets payload limits. A failure part-way through a bulk write
   can leave earlier chunks applied — Sheets has no transactions.
@@ -487,7 +588,7 @@ saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately no
 - A1 tab ranges are quoted and apostrophes escaped (`'Team''s Sheet'!A1`), including tabs
   with spaces.
 
-Errors subclass `GSABError` (`AuthError`, `ValidationError`, `DuplicateKeyError`,
+Errors subclass `GSABError` (`AuthError`, `EncryptionError`, `ValidationError`, `DuplicateKeyError`, `ConflictError`,
 `NotFoundError`, `PermissionDeniedError`, `QuotaExceededError`, `APIError`, `PolicyError`) and carry
 plain-language remediation. The Sheets/Drive API retry layer retries transient status codes
 and rate-limit 403s for idempotent requests only; non-idempotent POSTs are never retried

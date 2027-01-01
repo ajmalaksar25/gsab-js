@@ -24,6 +24,11 @@ export function parseSheetId(urlOrId: string): string {
   if (other) {
     throw new ValidationError(`This URL opens a Google ${other[1].toLowerCase()} file, not a spreadsheet: ${JSON.stringify(urlOrId)}.`);
   }
+  if (/\/d\/e\//.test(urlOrId)) {
+    throw new ValidationError(
+      "A Publish to web link has no spreadsheet id. Copy the sheet's normal link from the address bar or Share.",
+    );
+  }
   const m = urlOrId.match(/\/d\/([^/?#]+)/);
   const id = m ? m[1] : urlOrId;
   if (!/^[a-zA-Z0-9-_]+$/.test(id)) {
@@ -57,6 +62,8 @@ export interface ConnectOptions {
 }
 
 export interface SheetOptions<V extends StandardSchemaV1<any, any> = StandardSchemaV1<any, any>> {
+  /** Fernet key for encrypted fields (32 bytes encoded as URL-safe base64). */
+  encryptionKey?: string;
   /** Override the connection policy for this one manager. */
   policy?: AccessPolicy | AccessPolicyOptions;
   /** Standard Schema v1 validator for writes and typed/parsed reads. */

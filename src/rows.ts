@@ -1,5 +1,6 @@
 import { coerceValue, equalTo, isPlainObject, valuesEqual } from "./coerce";
 import { DuplicateKeyError, ValidationError } from "./errors";
+import { hasField } from "./schema";
 import type { FieldTypeName, Schema } from "./schema";
 
 export type Row = Record<string, unknown>;
@@ -147,7 +148,7 @@ export function normalizeSort(sort: string | readonly string[], schema?: Schema)
     }
     const desc = term.startsWith("-");
     const field = desc ? term.slice(1) : term;
-    if (schema && !schema.fields[field]) {
+    if (schema && !hasField(schema, field)) {
       throw new ValidationError(`Unknown sort field '${field}'. Fields: ${schema.fieldNames.join(", ")}.`);
     }
     return { field, desc };
@@ -176,7 +177,7 @@ export function normalizeProjection(fields: unknown, schema?: Schema): string[] 
     throw new ValidationError("fields must be a field name or an array of field names.");
   }
   for (const field of projection) {
-    if (typeof field !== "string" || (schema && !schema.fields[field])) {
+    if (typeof field !== "string" || (schema && !hasField(schema, field))) {
       throw new ValidationError(
         `Unknown projection field '${String(field)}'. Fields: ${schema ? schema.fieldNames.join(", ") : "(none)"}.`,
       );
@@ -191,6 +192,10 @@ export function projectRows(rows: Row[], projection: readonly string[]): Row[] {
     for (const field of projection) out[field] = row[field];
     return out;
   });
+}
+
+function uniqueDetail(schema: Schema, field: string, value: unknown): string {
+  return schema.fields[field].encrypted ? "" : `: ${JSON.stringify(value)}`;
 }
 
 function canonicalUniqueValue(schema: Schema, field: string, value: unknown): string | null {
@@ -216,7 +221,7 @@ export function assertUniqueInsertValues(existing: readonly GridRow[], incoming:
       if (canon == null) return;
       if (seen.has(canon)) {
         throw new DuplicateKeyError(
-          `Duplicate value for unique field '${field}': ${JSON.stringify(incoming[i][field])}. Use upsert().`,
+          `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, incoming[i][field])}. Use upsert().`,
         );
       }
       seen.add(canon);
@@ -250,8 +255,8 @@ export function assertUniqueFinalStates(args: {
       if (count > 1) {
         throw new DuplicateKeyError(
           operation === "upsert"
-            ? `Duplicate value for unique field '${field}': ${JSON.stringify(value)} appears more than once in this batch.`
-            : `Cannot set unique field '${field}' to the same value on ${count} rows (${canon}).`,
+            ? `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, value)} appears more than once in this batch.`
+            : `Cannot set unique field '${field}' to the same value on ${count} rows${schema.fields[field].encrypted ? "" : ` (${canon})`}.`,
         );
       }
     }
@@ -264,7 +269,7 @@ export function assertUniqueFinalStates(args: {
     for (const [canon, { value }] of assigned) {
       if (taken.has(canon)) {
         throw new DuplicateKeyError(
-          `Duplicate value for unique field '${field}': ${JSON.stringify(value)}` +
+          `Duplicate value for unique field '${field}'${uniqueDetail(schema, field, value)}` +
             (operation === "upsert" ? " already exists." : "."),
         );
       }

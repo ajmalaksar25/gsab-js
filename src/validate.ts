@@ -62,6 +62,10 @@ function isValidDateString(v: unknown, datetime: boolean): boolean {
   return hour < 24 && minute < 60 && second < 60 && !Number.isNaN(new Date(v).getTime());
 }
 
+function received(value: unknown, encrypted?: boolean): string {
+  return encrypted ? "" : ` (got ${JSON.stringify(value)})`;
+}
+
 function fail(field: string, problem: string): never {
   throw new ValidationError(`Field '${field}' ${problem}.`);
 }
@@ -78,27 +82,27 @@ export function validateRecord(
     const numeric = f.type === FieldType.INTEGER || f.type === FieldType.FLOAT;
     const mandatory = f.required || f.primaryKey;
     if (isMissing(v)) {
-      if (present && v === "" && numeric) fail(name, "must be a number (got an empty string)");
+      if (present && v === "" && numeric && !f.encrypted) fail(name, "must be a number (got an empty string)");
       if (mandatory && partial && present) fail(name, "is required and cannot be cleared");
       if (mandatory && !partial && f.default === undefined) fail(name, "is required");
       continue;
     }
     if (numeric) {
-      if (typeof v !== "number" && typeof v !== "string") fail(name, `must be a number (got ${JSON.stringify(v)})`);
+      if (typeof v !== "number" && typeof v !== "string") fail(name, `must be a number${received(v, f.encrypted)}`);
       if (typeof v === "string" && v.trim() === "") fail(name, "must be a number (got an empty string)");
       const n = Number(v);
-      if (!Number.isFinite(n)) fail(name, `must be a finite number (got ${JSON.stringify(v)})`);
-      if (f.type === FieldType.INTEGER && !Number.isInteger(n)) fail(name, `must be an integer (got ${n})`);
-      if (f.minValue !== undefined && n < f.minValue) fail(name, `must be >= ${f.minValue} (got ${n})`);
-      if (f.maxValue !== undefined && n > f.maxValue) fail(name, `must be <= ${f.maxValue} (got ${n})`);
+      if (!Number.isFinite(n)) fail(name, `must be a finite number${received(v, f.encrypted)}`);
+      if (f.type === FieldType.INTEGER && !Number.isInteger(n)) fail(name, `must be an integer${received(n, f.encrypted)}`);
+      if (f.minValue !== undefined && n < f.minValue) fail(name, `must be >= ${f.minValue}${received(n, f.encrypted)}`);
+      if (f.maxValue !== undefined && n > f.maxValue) fail(name, `must be <= ${f.maxValue}${received(n, f.encrypted)}`);
     } else if (f.type === FieldType.BOOLEAN) {
       const ok =
         typeof v === "boolean" ||
         (typeof v === "number" && (v === 0 || v === 1)) ||
         (typeof v === "string" && BOOLEAN_WORDS.has(v.trim().toLowerCase()));
-      if (!ok) fail(name, `must be a boolean (got ${JSON.stringify(v)})`);
+      if (!ok) fail(name, `must be a boolean${received(v, f.encrypted)}`);
     } else if (f.type === FieldType.DATE || f.type === FieldType.DATETIME) {
-      if (!isValidDateString(v, f.type === FieldType.DATETIME)) fail(name, `must be a valid ${f.type} (got ${JSON.stringify(v)})`);
+      if (!isValidDateString(v, f.type === FieldType.DATETIME)) fail(name, `must be a valid ${f.type}${received(v, f.encrypted)}`);
     } else if (f.type === FieldType.JSON) {
       if (!isJsonValue(v)) fail(name, "must contain only JSON-serializable values");
     } else if (f.type === FieldType.STRING) {

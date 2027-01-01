@@ -14,7 +14,9 @@ import { createRoot } from "react-dom/client";
 import { createCache } from "../src/cache.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 import type { UseSheetResult } from "../src/react.ts";
-import { fakeManager } from "./helpers.ts";
+import { connect, ValidationError } from "../src/index.ts";
+import { importFernet } from "../src/fernet.ts";
+import { fakeManager, sheetFor, userSchema, withSheets } from "./helpers.ts";
 
 const mountedHooks: Array<{ unmount(): void }> = [];
 const sharedCaches: Array<{ stop(): void }> = [];
@@ -113,6 +115,32 @@ test("poll errors surface in error, keep the last rows, and clear on recovery", 
   m.read = async () => [{ id: 1 }];
   await act(async () => hook.current.cache.refresh());
   assert.equal(hook.current.error, undefined);
+});
+
+test("useSheet surfaces an unknown filter in error without fetching", async () => {
+  await withSheets({}, async (calls) => {
+    const hook = sheetHook(sheetFor(userSchema()), { filters: { $or: [{ emial: "x" }] } });
+    await flush();
+    assert.ok(hook.current.error instanceof ValidationError);
+    assert.equal(hook.current.loading, false);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("useSheet passes expect through and leaves the cached rows alone on conflict", async () => {
+  await withSheets({ gvizRows: [[1, "Ada", "free"]] }, async (calls) => {
+    const hook = sheetHook(sheetFor(userSchema()));
+    await flush();
+    const rows = hook.current.rows;
+    const opts = { expect: { plan: "free" } };
+    await act(async () => {
+      await assert.rejects(hook.current.update({ id: 1 }, { plan: "team" }, opts), { name: "ConflictError" });
+      await assert.rejects(hook.current.delete({ id: 1 }, opts), { name: "ConflictError" });
+    });
+    assert.equal(hook.current.rows, rows);
+    assert.deepEqual(hook.current.cache.get(1), { id: 1, name: "Ada", plan: "free" });
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "GET"]);
+  });
 });
 
 test("a failed initial load lands in error and refresh() retries", async () => {
@@ -580,3 +608,58 @@ test("an invalid Date in a filter matches nothing instead of crashing the render
   assert.equal(hook.current.error, undefined);
   assert.deepEqual(hook.current.rows, []);
 });
+
+test("useSheet and useQuery keep the same rows when only the encrypted cells' IVs change", async () => {
+  const encryptionKey = "A".repeat(43) + "=";
+  const cipher = await importFernet(encryptionKey);
+  const manager = connect("mock").sheet({
+    name: "users", fields: { id: { type: "integer" }, name: { type: "string", encrypted: true } },
+  }, { encryptionKey });
+  const gvizRows = [[1, await cipher.encrypt('"Ada"')]];
+  await withSheets({ headers: ["id", "name"], gvizRows }, async () => {
+    const sheet = sheetHook(manager);
+    const query = renderHook(() => useQuery(manager, "SELECT *", { interval: 0 }));
+    await refresh(sheet);
+    await refresh(query);
+    const first = [sheet.current.rows, query.current.rows];
+    for (const rows of first) assert.deepEqual(rows, [{ id: 1, name: "Ada" }]);
+    gvizRows[0][1] = await cipher.encrypt('"Ada"');
+    await refresh(sheet);
+    await refresh(query);
+    assert.equal(sheet.current.rows, first[0]);
+    assert.equal(query.current.rows, first[1]);
+  });
+});
+
+test("useQuery never shows the old manager's rows under a new manager", async () => {
+  let manager = queryManager([{ note: "private" }]);
+  const shown: number[] = [];
+  const hook = renderHook(() => {
+    const result = useQuery(manager, "SELECT A", { interval: 60_000 });
+    shown.push(result.rows.length);
+    return result;
+  });
+  await flush();
+  assert.equal(hook.current.rows.length, 1);
+  const refreshOld = hook.current.refresh;
+  shown.length = 0;
+  manager = queryManager([], () => { throw new Error("wrong key"); });
+  hook.rerender();
+  await flush();
+  await act(async () => refreshOld());
+  assert.deepEqual([Math.max(...shown), (hook.current.error as Error).message], [0, "wrong key"]);
+});
+
+test("a disabled useQuery does not inherit the old manager's error", async () => {
+  let manager = queryManager([], () => { throw new Error("old"); });
+  let enabled = true;
+  const hook = renderHook(() => useQuery(manager, "SELECT A", { interval: 60_000, enabled }), strict);
+  await flush();
+  assert.equal((hook.current.error as Error).message, "old");
+  manager = queryManager([{ id: 1 }]);
+  enabled = false;
+  hook.rerender();
+  await flush();
+  assert.deepEqual([hook.current.error, hook.current.rows, hook.current.loading], [undefined, [], false]);
+});
+

@@ -129,7 +129,17 @@ async function signInLoopback(
     client.setCredentials(cached);
   } else {
     // local-auth bundles its own google-auth-library copy, so cast through unknown.
-    client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as OAuth2Client;
+    try {
+      client = (await authenticate({ scopes, keyfilePath: clientSecretPath })) as unknown as OAuth2Client;
+    } catch (e) {
+      const { message } = e as Error;
+      throw new AuthError(
+        message === "access_denied"
+          ? "Google sign-in was cancelled in the browser. Nothing was saved."
+          : `Google sign-in failed: ${message}`,
+        { cause: e },
+      );
+    }
     if (client.credentials?.refresh_token) {
       writeToken(tokenPath, client.credentials as Record<string, unknown>);
     }

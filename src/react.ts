@@ -55,7 +55,7 @@ function writesThrough<T extends Row, TInsert extends Row, TKey extends string>(
 ): SheetWrites<T, TInsert, TKey> {
   return {
     insert: (data) => refreshAfter(manager, manager.insert(data)),
-    update: (filters, updates) => refreshAfter(manager, manager.update(filters, updates)),
+    update: (filters, updates, opts) => refreshAfter(manager, manager.update(filters, updates, opts)),
     upsert: (data: UpsertInput<TInsert, TKey>, opts?: { key?: string }) => refreshAfter(manager, manager.upsert(data, opts)),
     delete: (filters, opts) => refreshAfter(manager, manager.delete(filters, opts)),
   };
@@ -212,27 +212,30 @@ export interface UseQueryResult<TRow extends Row = Row> {
 
 /** Subscribe a component to a reactive server-side gviz SQL query. */
 export function useQuery<TRow extends Row = Row>(
-  manager: Pick<SheetManager<any, any>, "query">,
+  manager: Pick<SheetManager<any, any>, "query" | "_decodeQueryRows">,
   sql: string,
   opts: UseQueryOptions<TRow> = {},
 ): UseQueryResult<TRow> {
   const { interval = 2000, enabled = true } = opts;
   const request = useRef(0);
-  const [state, setState] = useState<State<TRow>>(() => ({
+  const [state, setState] = useState<State<TRow> & { source: unknown }>(() => ({
+    source: manager,
     rows: opts.initialData ?? [],
     loading: enabled && opts.initialData === undefined,
     error: undefined,
   }));
   const latest = useRef(state);
-  const update = useCallback((patch: Partial<State<TRow>>) => {
+  const source = useRef(manager);
+  const update = useCallback((patch: Partial<typeof state>) => {
     setState((latest.current = { ...latest.current, ...patch }));
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || source.current !== manager) return;
     const id = ++request.current;
     try {
       const rows = (await manager.query(sql)) as TRow[];
+      if (manager._decodeQueryRows) await manager._decodeQueryRows(rows);
       if (id !== request.current) return;
       const shown = latest.current;
       if (!shown.loading && shown.error === undefined && sameJson(rows, shown.rows)) return;
@@ -243,6 +246,10 @@ export function useQuery<TRow extends Row = Row>(
   }, [manager, sql, enabled, update]);
 
   useEffect(() => {
+    if (source.current !== manager) {
+      source.current = manager;
+      update({ source: manager, rows: [], error: undefined });
+    }
     if (!enabled) {
       request.current += 1;
       update({ loading: false });
@@ -265,5 +272,6 @@ export function useQuery<TRow extends Row = Row>(
     };
   }, [manager, sql, interval, enabled, refresh, update]);
 
+  if (state.source !== manager) return { rows: [], loading: enabled, error: undefined, refresh };
   return { rows: state.rows, loading: state.loading, error: state.error, refresh };
 }

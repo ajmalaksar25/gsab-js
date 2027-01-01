@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createCache } from "../src/cache.ts";
+import { connect } from "../src/index.ts";
 import { PolicyError, ValidationError } from "../src/errors.ts";
 import { AccessPolicy } from "../src/policy.ts";
 import { SID, cellBatches, gvizPayload, makeSchema, sheetFor, withSheets, type Call } from "./helpers.ts";
@@ -140,7 +141,20 @@ test("a field missing from the schema is refused inside $or too, before any requ
     const typo = { $or: [{ id: 1 }, { $or: [{ emial: { $ne: "x" } }] }] };
     await assert.rejects(() => db().delete(typo), /filter.*not in the schema: emial/);
     await assert.rejects(() => db().update(typo, { status: "x" }), ValidationError);
+    await assert.rejects(db().read({ emial: "x" }), /filter.*not in the schema: emial/);
+    await assert.rejects(db().read(typo, { limit: 0 }), ValidationError);
+    await assert.rejects(db().findOne(typo), ValidationError);
+    await assert.rejects(db().count(typo), ValidationError);
+    await assert.rejects(db().watch({ filters: typo }).next(), ValidationError);
+    const cache = createCache(db(), { filters: typo });
+    try {
+      await assert.rejects(cache.start(), ValidationError);
+      await assert.rejects(cache.refresh(), ValidationError);
+    } finally {
+      cache.stop();
+    }
     assert.equal(calls.length, 0);
+    assert.deepEqual(await connect(SID).sheet().read({ emial: "x" }), []);
   });
 });
 

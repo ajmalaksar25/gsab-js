@@ -59,3 +59,18 @@ test("withValidator and sheet(validate:) both wire a validator, including async 
     await viaHelper.insert({ id: 9, name: "ok" });
   });
 });
+
+test("expect and read filters use the values the validator returns", async () => {
+  const validator = mockStandard((value: any) => ({
+    value: Object.defineProperty({ ...value, upper: String(value.name).toUpperCase() }, "hidden", { value: 1 }),
+  }));
+  const manager = connect({ spreadsheetId: SID, auth: { getToken: async () => "TOK" } }).sheet(peopleSchema(), { validator });
+  await withSheets(mock, async () => {
+    const [first] = await manager.read();
+    assert.deepEqual(await manager.read({ upper: first.upper } as any), [first]);
+    assert.equal(await manager.update({ id: first.id }, { name: "New" }, { expect: first }), 1);
+    assert.equal(await manager.update({ id: first.id }, { name: "New" }, { expect: { hidden: 1 } as any }), 1);
+    await assert.rejects(manager.delete({ id: first.id }, { expect: { upper: "other" } as any }), { name: "ConflictError" });
+    await assert.rejects(manager.delete({ id: first.id }, { expect: { nmae: null } as any }), { name: "ValidationError", message: /'nmae'/ });
+  });
+});
