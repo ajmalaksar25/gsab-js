@@ -3,11 +3,7 @@ import { assertNonNegativeInteger } from "./rows";
 
 const kinds = ["AREA", "BAR", "COLUMN", "COMBO", "LINE", "PIE", "SCATTER", "STEPPED_AREA"] as const;
 type Kind = (typeof kinds)[number];
-type AnyCase<S extends string> = S extends `${infer First}${infer Rest}`
-  ? `${First | Lowercase<First>}${AnyCase<Rest>}`
-  : S;
-
-export type ChartKind = AnyCase<Kind>;
+export type ChartKind = Kind | Lowercase<Kind>;
 
 export interface ChartOptions<Field extends string = string> {
   x: Field;
@@ -71,7 +67,11 @@ export function chartRequest(
           legendPosition: "BOTTOM_LEGEND",
           headerCount: 1,
           domains: [{ domain }],
-          series: fields.map((name) => ({ series: data(name), targetAxis: kind === "BAR" ? "BOTTOM_AXIS" : "LEFT_AXIS" })),
+          series: fields.map((name, i) => ({
+            series: data(name),
+            targetAxis: kind === "BAR" ? "BOTTOM_AXIS" : "LEFT_AXIS",
+            ...(kind === "COMBO" && { type: i ? "LINE" : "COLUMN" }),
+          })),
         },
       };
   const anchorCell = { sheetId, rowIndex: 0, columnIndex: anchorCol ?? usedColumns + 1 };

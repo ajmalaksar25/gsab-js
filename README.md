@@ -348,7 +348,8 @@ const chartId = await db.chart({
 
 Use field names for `x` and `y`. Pass one name or a list for `y`. Pie charts take exactly
 one series. Kinds are case-insensitive and include `column` (default), `bar`, `line`, `area`,
-`scatter`, `combo`, `stepped_area` and `pie`.
+`scatter`, `combo`, `stepped_area` and `pie`. `combo` draws the first field as columns and
+the others as lines.
 
 The title defaults to the tab name. The chart starts in row 1 with one blank column
 after the data. Set `anchorCol` to choose a column (`0` is A). Each call adds a new

@@ -32,7 +32,7 @@ test("chart uses physical rows and live columns, leaves a gap after unlabeled da
   const policy = new AccessPolicy({ onActivity: (event) => { events.push(event); } });
   const db = typedSheet(policy);
   await withSheets({ grid, tabs, route }, async (calls) => {
-    const id: number = await db.chart({ x: "month", y: ["sales", "cost"], kind: "LiNe", title: "Totals" });
+    const id: number = await db.chart({ x: "month", y: ["sales", "cost"], kind: "line", title: "Totals" });
     assert.equal(id, 123);
     assert.deepEqual(events, [{ op: "chart", sheet_id: SID, chart_id: 123, kind: "LINE" }]);
     assert.equal(calls.length, 3);
@@ -78,6 +78,14 @@ test("basic chart defaults to COLUMN and uses the minor axis for each kind", asy
       assert.equal(basic.series[0].targetAxis, kind === "BAR" ? "BOTTOM_AXIS" : "LEFT_AXIS");
     });
   }
+});
+
+test("a combo chart draws the first field as columns and the rest as lines", async () => {
+  await withSheets({ grid, tabs, route }, async (calls) => {
+    await sheetFor(schema).chart({ x: "month", y: ["sales", "cost"], kind: "combo" });
+    const { series } = calls.at(-1)!.body.requests[0].addChart.chart.spec.basicChart;
+    assert.deepEqual(series.map((s: { type?: string }) => s.type), ["COLUMN", "LINE"]);
+  });
 });
 
 test("policy and schema errors prevent all requests", async () => {
