@@ -9,6 +9,7 @@ export type {
   ServiceAccountAuthOptions,
   ServiceAccountKey,
 } from "./auth";
+export type { ChartKind, ChartOptions } from "./charts";
 export { SheetManager, withValidator } from "./manager";
 export type { ChangeSet, WatchOptions, ReadOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions, UpsertInput } from "./manager";
 export { SheetCache, createCache } from "./cache";

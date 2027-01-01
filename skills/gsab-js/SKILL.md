@@ -70,6 +70,27 @@ with a Google OAuth client of type Desktop app.
 Its Google libraries are optional dependencies; a missing-dependency error means install them
 (or don't use `--omit=optional`).
 
+## Charts
+
+With write access, `chart()` adds a native chart to the tab and returns its numeric id.
+
+```js
+const chartId = await db.chart({
+  x: "month",
+  y: ["sales", "cost"],
+  kind: "line",
+  title: "Sales and costs by month",
+});
+```
+
+Use field names for `x` and `y`. Pass one name or a list for `y`. Pie charts take exactly
+one series. Kinds are case-insensitive and include `column` (default), `bar`, `line`, `area`,
+`scatter`, `combo`, `stepped_area` and `pie`.
+
+The title defaults to the tab name. The chart starts in row 1 with one blank column
+after the data. Set `anchorCol` to choose a column (`0` is A). Each call adds a new
+chart, so check the tab before retrying a failed request.
+
 ## Ergonomic reads, lookup helpers, and safe query builder
 
 ```js

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field.
+
 ## 0.5.0 — 2026-12-31
 
 Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.
