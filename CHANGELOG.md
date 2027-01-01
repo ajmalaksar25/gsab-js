@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 — 2027-01-01
+
+- **Sheet size** — the built-in limit for one spreadsheet is now Google's current 20 million cells.
+- **README** — now a short front page that links to the [docs](https://gsab.ajmalaksar.com/docs/javascript).
+
 ## 0.6.0 — 2027-01-01
 
 Native charts, edit-conflict checks, encrypted fields shared with Python, and filters that reject fields a sheet doesn't have.
