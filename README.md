@@ -340,6 +340,28 @@ button.onclick = async () => {
 You can also pass an initialized token client as `{ client }`. Browser OAuth needs the
 correct authorized JavaScript origins in Google Cloud Console.
 
+## Charts
+
+With write access, `chart()` adds a native chart to the tab and returns its numeric id.
+
+```js
+const chartId = await db.chart({
+  x: "month",
+  y: ["sales", "cost"],
+  kind: "line",
+  title: "Sales and costs by month",
+});
+```
+
+Use field names for `x` and `y`. Pass one name or a list for `y`. Pie charts take exactly
+one series. Kinds are case-insensitive and include `column` (default), `bar`, `line`, `area`,
+`scatter`, `combo`, `stepped_area` and `pie`. `combo` draws the first field as columns and
+the others as lines.
+
+The title defaults to the tab name. The chart starts in row 1 with one blank column
+after the data. Set `anchorCol` to choose a column (`0` is A). Each call adds a new
+chart, so check the tab before retrying a failed request.
+
 ## Ergonomic reads, lookup helpers, and safe queries
 
 `read()` remains backwards-compatible and now supports pagination, sorting, and projection:
@@ -454,7 +476,7 @@ const strict = conn.sheet(users, { policy: new AccessPolicy({ readOnly: true }) 
 ```
 
 A read-only policy blocks every mutation (`createSheet`, tab lifecycle, inserts, updates,
-upserts, deletes, share/unshare, rename, delete). `allowedSheets` is checked before network
+upserts, deletes, charts, share/unshare, rename, delete). `allowedSheets` is checked before network
 calls (spreadsheets created by that manager are exempt). `confirmDestructive` requires
 `db.delete(filters, { confirm: true })` and `db.deleteSheet({ confirm: true })`. Violations
 throw `PolicyError`.

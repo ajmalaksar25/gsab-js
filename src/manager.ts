@@ -1,3 +1,4 @@
+import { chartRequest, prepareChart, type ChartOptions } from "./charts";
 import { coerceRows, coerceValue, equalTo, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
 import { diffKeepingUnchanged, rowKey } from "./diff";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
@@ -137,6 +138,7 @@ type TabProperties = { sheetId?: number; title?: string };
 type CellWrite = { range: string; values: WrittenCell[][] };
 
 interface Grid<TRow extends Row> {
+  gid?: number;
   headers: string[];
   rows: GridRow<TRow>[];
   usedColumns: number;
@@ -454,7 +456,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _grid(range?: "1:1"): Promise<Grid<TRow>> {
-    if (!this.schema) this._schemalessTab = (await this._findSchemalessTab())?.title;
+    const tab = this.schema ? undefined : await this._findSchemalessTab();
+    if (!this.schema) this._schemalessTab = tab?.title;
     const res = await this._sheets(
       this._valuesUrl(this._range(range), "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING"),
     );
@@ -467,7 +470,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
       rows.push({ rowIndex: FIRST_DATA_ROW + i, record: rowToRecord(cells, names, this.schema) as TRow });
     });
     const usedColumns = values.reduce((w, cells) => Math.max(w, cells.length), 0);
-    return { headers, rows, usedColumns, headerOnly: range !== undefined };
+    return { gid: tab?.sheetId, headers, rows, usedColumns, headerOnly: range !== undefined };
   }
 
   private async _ensureHeaders(grid: Grid<TRow>, records: Iterable<Row>): Promise<string[]> {
@@ -774,6 +777,18 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const result = { inserted: toAppend.length, updated: updatesByRow.size };
     this.policy.emit({ op: "upsert", sheet_id: this._id, ...result });
     return result;
+  }
+
+  /** Embed a native chart in this tab and return its chart id. */
+  async chart(options: ChartOptions<keyof TRow & string>): Promise<number> {
+    this._ensureWritable("chart");
+    const chart = prepareChart(options, this.schema?.fieldNames);
+    const grid = await this._grid();
+    const gid = grid.gid ?? await this._liveSheetGid();
+    const result = await this._batchUpdate([chartRequest(chart, gid, this._tab, grid)]);
+    const chartId = result.replies[0].addChart.chart.chartId;
+    this.policy.emit({ op: "chart", sheet_id: this._id, chart_id: chartId, kind: chart.kind });
+    return chartId;
   }
 
   private async _addTab(): Promise<number> {

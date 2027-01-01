@@ -14,6 +14,8 @@
 - **Publish to web links** — `parseSheetId()` and `connect()` now throw `ValidationError` for `/d/e/…` links. They used to take `e` as the spreadsheet id. Copy the link from the address bar or Share.
 - **Cancelled sign-in** — `loopbackAuth()` and `npx gsab-js env` now throw an `AuthError` that says so when Google sign-in is cancelled or fails. It used to be a plain `Error: access_denied`.
 
+- `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field.
+
 ## 0.5.0 — 2026-12-31
 
 Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.

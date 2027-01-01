@@ -94,6 +94,28 @@ If any matching row differs, the call writes nothing and throws `ConflictError`.
 No match returns `0`. This also works through `useSheet`. Sheets has no conditional
 write, so an edit between the check and write can still be missed.
 
+## Charts
+
+With write access, `chart()` adds a native chart to the tab and returns its numeric id.
+
+```js
+const chartId = await db.chart({
+  x: "month",
+  y: ["sales", "cost"],
+  kind: "line",
+  title: "Sales and costs by month",
+});
+```
+
+Use field names for `x` and `y`. Pass one name or a list for `y`. Pie charts take exactly
+one series. Kinds are case-insensitive and include `column` (default), `bar`, `line`, `area`,
+`scatter`, `combo`, `stepped_area` and `pie`. `combo` draws the first field as columns and
+the others as lines.
+
+The title defaults to the tab name. The chart starts in row 1 with one blank column
+after the data. Set `anchorCol` to choose a column (`0` is A). Each call adds a new
+chart, so check the tab before retrying a failed request.
+
 ## Ergonomic reads, lookup helpers, and safe query builder
 
 ```js
