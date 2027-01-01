@@ -218,19 +218,20 @@ export function useQuery<TRow extends Row = Row>(
 ): UseQueryResult<TRow> {
   const { interval = 2000, enabled = true } = opts;
   const request = useRef(0);
-  const [state, setState] = useState<State<TRow>>(() => ({
+  const [state, setState] = useState<State<TRow> & { source: unknown }>(() => ({
+    source: manager,
     rows: opts.initialData ?? [],
     loading: enabled && opts.initialData === undefined,
     error: undefined,
   }));
   const latest = useRef(state);
   const source = useRef(manager);
-  const update = useCallback((patch: Partial<State<TRow>>) => {
+  const update = useCallback((patch: Partial<typeof state>) => {
     setState((latest.current = { ...latest.current, ...patch }));
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || source.current !== manager) return;
     const id = ++request.current;
     try {
       const rows = (await manager.query(sql)) as TRow[];
@@ -247,7 +248,7 @@ export function useQuery<TRow extends Row = Row>(
   useEffect(() => {
     if (source.current !== manager) {
       source.current = manager;
-      update({ rows: [] });
+      update({ source: manager, rows: [] });
     }
     if (!enabled) {
       request.current += 1;
@@ -271,5 +272,6 @@ export function useQuery<TRow extends Row = Row>(
     };
   }, [manager, sql, interval, enabled, refresh, update]);
 
+  if (state.source !== manager) return { rows: [], loading: enabled, error: undefined, refresh };
   return { rows: state.rows, loading: state.loading, error: state.error, refresh };
 }

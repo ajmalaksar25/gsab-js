@@ -54,7 +54,7 @@ are `Record<string, unknown>`, use the link's `gid` or the first tab, and keep n
 exported when a manual annotation is unavoidable.
 
 With a schema, unknown filter fields throw `ValidationError` before any request, including
-inside `$or`, watches and caches. `useSheet` reports bad read filters in `error`.
+inside `$or`, watches and caches. Read filters skip this check when a validator is attached. `useSheet` reports bad read filters in `error`.
 
 ## Encrypted fields
 

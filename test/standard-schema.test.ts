@@ -68,5 +68,6 @@ test("expect and read filters use the values the validator returns", async () =>
     assert.deepEqual(await manager.read({ upper: first.upper } as any), [first]);
     assert.equal(await manager.update({ id: first.id }, { name: "New" }, { expect: first }), 1);
     await assert.rejects(manager.delete({ id: first.id }, { expect: { upper: "other" } as any }), { name: "ConflictError" });
+    await assert.rejects(manager.delete({ id: first.id }, { expect: { nmae: null } as any }), { name: "ValidationError", message: /'nmae'/ });
   });
 });

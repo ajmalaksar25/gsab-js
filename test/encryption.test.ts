@@ -265,12 +265,30 @@ test("expect tells JSON types apart", async () => {
   }
 });
 
-test("a field marked encrypted after the schema was built is still encrypted", async () => {
-  const late = makeSchema({ id: { type: "integer" }, note: { type: "string" } });
-  late.fields.note.encrypted = true;
+test("encryption cannot be switched on or off after the schema is built", async () => {
+  const note = { type: "string" as const, encrypted: true };
+  const late = makeSchema({ id: { type: "integer" }, note });
+  const manager = connection.sheet(late, { encryptionKey });
+  note.encrypted = false;
+  assert.throws(() => { (late.fields.note as any).encrypted = false; }, TypeError);
   await withSheets({ grid: [["id", "note"]] }, async (calls) => {
-    await connection.sheet(late, { encryptionKey }).insert({ id: 1, note: "private" });
+    await manager.insert({ id: 1, note: "private" });
     assert.match(appendCalls(calls)[0].body.values[0][1], /^gAAAA/);
+  });
+});
+
+test("expect tells an empty JSON string and unreadable numbers from a blank cell", async () => {
+  const notes = makeSchema({ id: { type: "integer" }, data: { type: "json" }, qty: { type: "integer" } });
+  const sheet = (data: string, qty: string) => ({ grid: [["id", "data", "qty"], [1, data, qty]] });
+  const remove = (expect: any) => connection.sheet(notes).delete({ id: 1 }, { expect });
+  await withSheets(sheet('""', "pending"), async () => {
+    await assert.rejects(remove({ qty: null }), ConflictError);
+    await assert.rejects(remove({ data: null }), ConflictError);
+    assert.equal(await remove({ data: "" }), 1);
+  });
+  await withSheets(sheet("", ""), async () => {
+    await assert.rejects(remove({ data: "" }), ConflictError);
+    assert.equal(await remove({ data: null, qty: "" }), 1);
   });
 });
 

@@ -23,6 +23,10 @@
 - **Encrypted fields** — set `encrypted: true` on a field and pass `{ encryptionKey }` to `.sheet()` to share encrypted cells with Python `gsab`. Node can use `ENCRYPTION_KEY` instead. A missing key or unreadable cell throws `EncryptionError`. Keep the key out of public browser code.
 - **Queries** — filter and sort encrypted values with `read()`. `select().run()` decrypts its results, but `where()` and `orderBy()` reject encrypted fields. Raw `query()` returns ciphertext.
 
+### Schemas
+
+- **Field definitions are fixed once built** — `defineSchema()` and `new Schema()` copy and freeze them, so changing `schema.fields` afterwards throws. Before, a late change reached some checks and not others.
+
 ## 0.5.0 — 2026-12-31
 
 Faster filters and bulk writes, fewer React renders, and fixes for reads that used the wrong tab, lost a retry or sorted wrongly.

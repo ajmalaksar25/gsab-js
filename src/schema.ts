@@ -104,14 +104,16 @@ export class Schema<
   _TKey extends string = string,
 > {
   name: string;
-  fields: Record<string, FieldDef>;
+  readonly fields: Readonly<Record<string, Readonly<FieldDef>>>;
   fieldNames: string[];
   primaryKey: string | null;
   uniqueFields: string[];
 
   constructor(def: SchemaDef) {
     this.name = def.name;
-    this.fields = def.fields;
+    this.fields = Object.freeze(
+      Object.fromEntries(Object.entries(def.fields).map(([n, field]) => [n, Object.freeze({ ...field })])),
+    );
     this.fieldNames = Object.keys(def.fields);
     const pks = this.fieldNames.filter((n) => def.fields[n].primaryKey);
     if (pks.length > 1) {

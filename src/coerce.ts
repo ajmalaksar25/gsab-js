@@ -107,6 +107,7 @@ export function stableStringify(v: unknown): string {
       .join(",")}}`;
   }
   if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
+  if (typeof v === "number") return String(v);
   if (v instanceof Date) return `Date(${v.getTime()})`;
   if (v instanceof RegExp) return `RegExp(${v.source})/${v.flags}`;
   return JSON.stringify(v) ?? "undefined";

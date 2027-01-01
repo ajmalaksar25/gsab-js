@@ -63,7 +63,8 @@ no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
 
 With a schema, an unknown filter field throws `ValidationError` before any request, even
 inside `$or`. `useSheet` reports a bad read filter in `error`. With a shared cache, set
-`filters` on `createCache()`. Without a schema, filters can use any field name.
+`filters` on `createCache()`. Without a schema, filters can use any field name. With a validator,
+read filters can too, because a validator can add fields.
 
 `update()` and `delete()` need at least one condition, so a blank filter can't wipe the sheet. To
 take every row on purpose, call `updateAll(updates)` or `deleteAll()`.

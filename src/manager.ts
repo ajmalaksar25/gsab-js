@@ -641,28 +641,34 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   private async _matchingRows(filters: Filters<TRow>, expect?: Partial<TRow>) {
     let checks: { field: string; text: string }[] = [];
-    const asText = (value: unknown) => stableStringify(value === "" ? null : value ?? null);
+    const isLiteral = (field: string) => this.validator || this.schema?.fields[field]?.type === FieldType.JSON;
+    const asText = (field: string, value: unknown) =>
+      stableStringify(value === "" && !isLiteral(field) ? null : value ?? null);
     if (expect !== undefined) {
       this._assertRecord(expect, "expect");
       const fields = Object.keys(expect);
       if (!fields.length) throw new ValidationError("expect needs at least one field to check.");
       if (!this.validator) this._assertKnownFields(fields, "expect");
       checks = fields.map((field) => {
-        const type = this.schema?.fields[field]?.type;
-        const asRead = this.validator || type === FieldType.JSON;
-        return { field, text: asText(asRead ? expect[field] : coerceValue(expect[field], type)) };
+        const value = expect[field];
+        const typed = isLiteral(field) ? value : coerceValue(value, this.schema?.fields[field]?.type);
+        return { field, text: asText(field, typed) };
       });
     }
     const grid = await this._grid();
     const isMatch = rowMatcher(filters, this.schema);
     const matches = grid.rows.filter((x) => isMatch(x.record));
     if (checks.length) {
-      const unknown = !this.schema && !this.validator && checks.find(({ field }) => !grid.headers.includes(field));
-      if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
+      const assertPresent = (row: Row) => {
+        const unknown = checks.find(({ field }) => !(field in row || this.schema?.fields[field] || grid.headers.includes(field)));
+        if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
+      };
+      if (!this.validator) assertPresent({});
       const conflicts: Row[] = [];
       for (const { rowIndex, record } of matches) {
         const seen = this.validator ? await this._validateStandard({ ...record }, `row ${rowIndex}`) : record;
-        if (checks.some(({ field, text }) => asText(seen[field]) !== text)) conflicts.push(seen);
+        assertPresent(seen);
+        if (checks.some(({ field, text }) => asText(field, seen[field]) !== text)) conflicts.push(seen);
       }
       if (conflicts.length) throw new ConflictError(conflicts);
     }
