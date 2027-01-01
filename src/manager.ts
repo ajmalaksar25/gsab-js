@@ -131,8 +131,8 @@ export interface SheetManagerOptions {
 }
 
 const FIRST_DATA_ROW = 2;
-/** Google caps a spreadsheet at 10 million cells. */
-const MAX_SHEET_ROWS = 10_000_000;
+/** Google caps a spreadsheet at 20 million cells. */
+const MAX_SHEET_ROWS = 20_000_000;
 
 const UNLABELED_COLUMN = "";
 const DEFAULT_TAB = "Sheet1";
