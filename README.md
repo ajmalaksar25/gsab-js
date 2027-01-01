@@ -31,7 +31,7 @@ console.log(await db.read());
 
 ## Create and write a sheet
 
-Writing needs a Google sign-in. Run `pip install gsab` and `gsab auth login` once and `gsab-js` uses the same setup, or [bring your own Google client](https://gsab.ajmalaksar.com/docs/javascript#writes-node). Then save this as `tasks.mjs` and run `node tasks.mjs`:
+Writing needs a Google sign-in. Run `pip install gsab` and `gsab auth login` once to set up a Google client, or [bring your own](https://gsab.ajmalaksar.com/docs/javascript#writes-node). Then save this as `tasks.mjs` and run `node tasks.mjs`, which opens the browser to sign in the first time:
 
 ```js
 import { connect, defineSchema } from "gsab-js";
@@ -72,7 +72,7 @@ Open the printed link to see the rows. Use the Share button in Google Sheets to 
 
 ## For AI agents
 
-- **Writing code with gsab-js:** run `npx degit ajmalaksar25/gsab-js/skills/gsab-js ~/.claude/skills/gsab-js`, or read [llms.txt](https://gsab.ajmalaksar.com/llms.txt). Add `.md` to a docs page's address to get it as Markdown.
+- **Writing code with gsab-js:** run `npx degit ajmalaksar25/gsab-js/skills/gsab-js ~/.claude/skills/gsab-js`, or read [llms.txt](https://gsab.ajmalaksar.com/llms.txt). Every docs page is also Markdown, such as [javascript.md](https://gsab.ajmalaksar.com/docs/javascript.md).
 - **Working in your sheets:** use the [MCP server](https://gsab.ajmalaksar.com/docs/mcp) in the Python package.
 
 ## When not to use it
