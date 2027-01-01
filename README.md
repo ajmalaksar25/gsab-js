@@ -41,7 +41,7 @@ for await (const change of db.watch({ interval: 2000 })) {
 ```
 
 Copy the link from the address bar or **Share**. A **Publish to web** link
-(`…/d/e/…/pub` or `…/pubhtml`) lacks the spreadsheet id and throws `ValidationError`.
+(`…/d/e/…`) lacks the spreadsheet id and throws `ValidationError`.
 
 Without a schema, `.sheet()` reads and writes the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
 there is none. A schema's name always wins over the `gid`.

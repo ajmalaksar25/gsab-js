@@ -11,7 +11,8 @@
 
 - **`columns()`** — lists the live header names and letters for `query()`, skipping blank headers. It works with or without a schema and follows the same tab selection as `read()`.
 - **Unknown filter fields** — with a schema, `read()`, `findOne()`, `count()`, `watch()` and caches now reject unknown fields before any request, even inside `$or`. Previously a typo could silently match no rows. `useSheet` returns the `ValidationError` in `error`. Schemaless filters are unchanged.
-- **Publish to web links** — `parseSheetId()` and `connect()` now throw `ValidationError` for `/d/e/…/pub` and `/d/e/…/pubhtml` links. They used to take `e` as the spreadsheet id. Copy the link from the address bar or Share.
+- **Publish to web links** — `parseSheetId()` and `connect()` now throw `ValidationError` for `/d/e/…` links. They used to take `e` as the spreadsheet id. Copy the link from the address bar or Share.
+- **Cancelled sign-in** — `loopbackAuth()` and `npx gsab-js env` now throw an `AuthError` that says so when Google sign-in is cancelled or fails. It used to be a plain `Error: access_denied`.
 
 ## 0.5.0 — 2026-12-31
 

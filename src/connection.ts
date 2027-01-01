@@ -24,7 +24,7 @@ export function parseSheetId(urlOrId: string): string {
   if (other) {
     throw new ValidationError(`This URL opens a Google ${other[1].toLowerCase()} file, not a spreadsheet: ${JSON.stringify(urlOrId)}.`);
   }
-  if (/\/d\/e\/[^/?#]+\/pub(?:html)?(?:[/?#]|$)/.test(urlOrId)) {
+  if (/\/d\/e\//.test(urlOrId)) {
     throw new ValidationError(
       "A Publish to web link has no spreadsheet id. Copy the sheet's normal link from the address bar or Share.",
     );

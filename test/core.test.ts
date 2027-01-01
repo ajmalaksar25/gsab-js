@@ -56,7 +56,7 @@ test("parseSheetId extracts the complete id segment from a Google Sheets URL", (
 
 test("Publish to web links explain where to find the spreadsheet link", () => {
   for (const path of ["spreadsheets", "spreadsheets/u/0", "a/example.org/spreadsheets"]) {
-    for (const suffix of ["pubhtml#gid=1", "pub?output=csv"]) {
+    for (const suffix of ["pubhtml#gid=1", "pub?output=csv", "embed"]) {
       const url = `https://docs.google.com/${path}/d/e/2PACX-123/${suffix}`;
       assert.throws(() => parseSheetId(url), { name: "ValidationError", message: /address bar.*Share/i });
     }
