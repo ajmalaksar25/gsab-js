@@ -21,7 +21,7 @@ npm install gsab-js
 
 ## Read a public sheet
 
-Reading a public ("anyone with the link") sheet needs no sign-in or API key and works immediately:
+Reading a public ("anyone with the link") sheet needs no sign-in or API key. Save this as `read.mjs` and run `node read.mjs`:
 
 ```js
 import { connect } from "gsab-js";
@@ -36,7 +36,7 @@ Writing or reading private sheets uses Google OAuth. By default, Node sign-in re
 | Where your code runs | How it signs in |
 | --- | --- |
 | Your computer (Node) | `loopbackAuth()` from `gsab-js/node` opens a browser once and caches a token ([Writes](https://gsab.ajmalaksar.com/docs/javascript#writes-node)) |
-| A server or CI | Run `npx gsab-js env` locally for `refreshTokenAuth()`, or use `serviceAccountAuth()` ([Servers](https://gsab.ajmalaksar.com/docs/servers)) |
+| A server or CI | Set up the OAuth client below, run `npx gsab-js env` on your computer, and set the printed `GSAB_CREDENTIALS` on the server for `refreshTokenAuth()`. Or use `serviceAccountAuth()` with a sheet shared with that account ([Servers](https://gsab.ajmalaksar.com/docs/servers)) |
 | Edge runtimes | Zero-dependency `refreshTokenAuth()` or `serviceAccountAuth()` from `gsab-js/auth` ([Edge runtimes](https://gsab.ajmalaksar.com/docs/javascript#edge-runtimes--browser-sign-in)) |
 | The browser | `gisAuth()` from `gsab-js/auth` with your own Google Web OAuth client ID ([Browser sign-in](https://gsab.ajmalaksar.com/docs/javascript#edge-runtimes--browser-sign-in)) |
 
@@ -72,7 +72,7 @@ await db.update({ id: 1 }, { status: "done" });
 console.log(`https://docs.google.com/spreadsheets/d/${sheetId}/edit`);
 ```
 
-What teammates see when they open that link in Google Sheets:
+Open the printed link to see the rows. Use the Share button in Google Sheets to let teammates edit them.
 
 | id | title | owner | status |
 | --- | --- | --- | --- |
@@ -117,10 +117,10 @@ npx degit ajmalaksar25/gsab-js/skills/gsab-js ~/.claude/skills/gsab-js
 
 ## When not to use it
 
-- Large data: Google caps a spreadsheet at 10 million cells. `read()` pulls the whole tab into your process before filtering.
+- Large data: Google Sheets holds up to 20 million cells or 100 MB per spreadsheet. `read()` pulls the whole tab into your process before filtering.
 - Two people changing the same rows: Adding rows at the same time is safe because each insert adds its own rows. Updates and deletes use row positions read earlier, so concurrent deletes or inserts above a row can shift them.
 - Transactions: Google Sheets has no transactions, row locking, or atomic conditional writes. Primary key and unique checks are read-check-write, so concurrent inserts of the same new key can race.
-- High request rates: Google's default quota is 60 reads and 60 writes a minute per user (300 of each per project).
+- High request rates: Google's default quota is 60 reads and 60 writes a minute per user, and 300 of each for a whole Google Cloud project.
 - Server-side joins: `query()` runs against one tab and cannot join tables. Join related tabs in your application code instead.
 
 If you need any of these, use SQLite for a single-server tool or PostgreSQL (such as Supabase or Neon) for multi-writer apps.

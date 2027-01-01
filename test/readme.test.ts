@@ -10,8 +10,8 @@ const readme = readFileSync(join(root, "README.md"), "utf-8");
 
 test("README examples type-check against the source", () => {
   const examples = new Map(
-    [...readme.matchAll(/```(?:js|ts)\n([\s\S]*?)```/g)].map(([, code], i) => [
-      join(root, `readme-example-${i + 1}.ts`).replaceAll("\\", "/"),
+    [...readme.matchAll(/```(js|ts)\n([\s\S]*?)```/g)].map(([, language, code], i) => [
+      join(root, `readme-example-${i + 1}.m${language}`).replaceAll("\\", "/"),
       code!,
     ]),
   );
@@ -23,6 +23,8 @@ test("README examples type-check against the source", () => {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
     types: ["node"],
+    allowJs: true,
+    checkJs: true,
     strict: true,
     noEmit: true,
     skipLibCheck: true,
@@ -47,7 +49,7 @@ test("README examples type-check against the source", () => {
   assert.deepEqual(errors, []);
 });
 
-test("README links work on npm", () => {
+test("README links are absolute", () => {
   const links = [...readme.matchAll(/\]\(([^)\s]+)\)|(?:src|srcset|href)="([^"]+)"/g)].map((m) => m[1] ?? m[2]!);
   assert.deepEqual(links.filter((link) => !link.startsWith("https://")), [], "use full https:// URLs");
 });
