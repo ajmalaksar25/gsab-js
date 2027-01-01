@@ -55,7 +55,7 @@ function writesThrough<T extends Row, TInsert extends Row, TKey extends string>(
 ): SheetWrites<T, TInsert, TKey> {
   return {
     insert: (data) => refreshAfter(manager, manager.insert(data)),
-    update: (filters, updates) => refreshAfter(manager, manager.update(filters, updates)),
+    update: (filters, updates, opts) => refreshAfter(manager, manager.update(filters, updates, opts)),
     upsert: (data: UpsertInput<TInsert, TKey>, opts?: { key?: string }) => refreshAfter(manager, manager.upsert(data, opts)),
     delete: (filters, opts) => refreshAfter(manager, manager.delete(filters, opts)),
   };

@@ -3,9 +3,28 @@ import { test } from "node:test";
 
 import { ValidationError } from "../src/errors.ts";
 import { connect } from "../src/index.ts";
-import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, SID, makeSchema, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
+import { PEOPLE_GVIZ_ROWS, PEOPLE_MOCK, SID, authorizations, makeSchema, peopleSchema, sheetFor, withSheets } from "./helpers.ts";
 
 const db = () => sheetFor(peopleSchema());
+
+test("columns returns live letters for every named column on the linked tab", async () => {
+  const url = `https://docs.google.com/spreadsheets/d/${SID}/edit#gid=123`;
+  const sheet = connect(url).sheet();
+  const headers = ["name", "", "id", "name"];
+  await withSheets({ headers }, async (calls) => {
+    assert.deepEqual(await sheet.columns(), [
+      { name: "name", letter: "A" },
+      { name: "id", letter: "C" },
+      { name: "name", letter: "D" },
+    ]);
+    assert.equal(new URL(calls[0].url).searchParams.get("gid"), "123");
+    headers.splice(0, headers.length, "id");
+    assert.deepEqual(await sheet.columns(), [{ name: "id", letter: "A" }]);
+    assert.deepEqual(await sheetFor(peopleSchema(), undefined, url).columns(), [{ name: "id", letter: "A" }]);
+    assert.equal(new URL(calls[2].url).searchParams.get("sheet"), "users");
+    assert.deepEqual(authorizations(calls), [undefined, undefined, "Bearer TOK"]);
+  });
+});
 
 test("read supports sort, offset, limit, and projection; invalid options fail before network", async () => {
   const manager = db();

@@ -13,6 +13,11 @@ export class PermissionDeniedError extends GSABError {}
 export class QuotaExceededError extends GSABError {}
 export class ValidationError extends GSABError {}
 export class DuplicateKeyError extends GSABError {}
+export class ConflictError extends GSABError {
+  constructor(readonly conflicts: Record<string, unknown>[]) {
+    super("Some matching rows differ from the expected values. Nothing was written. Re-read the rows and try again.");
+  }
+}
 export class APIError extends GSABError {}
 export class PolicyError extends GSABError {}
 

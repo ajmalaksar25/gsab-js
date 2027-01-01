@@ -14,7 +14,8 @@ import { createRoot } from "react-dom/client";
 import { createCache } from "../src/cache.ts";
 import { useQuery, useSheet } from "../src/react.ts";
 import type { UseSheetResult } from "../src/react.ts";
-import { fakeManager } from "./helpers.ts";
+import { ValidationError } from "../src/index.ts";
+import { fakeManager, sheetFor, userSchema, withSheets } from "./helpers.ts";
 
 const mountedHooks: Array<{ unmount(): void }> = [];
 const sharedCaches: Array<{ stop(): void }> = [];
@@ -113,6 +114,32 @@ test("poll errors surface in error, keep the last rows, and clear on recovery", 
   m.read = async () => [{ id: 1 }];
   await act(async () => hook.current.cache.refresh());
   assert.equal(hook.current.error, undefined);
+});
+
+test("useSheet surfaces an unknown filter in error without fetching", async () => {
+  await withSheets({}, async (calls) => {
+    const hook = sheetHook(sheetFor(userSchema()), { filters: { $or: [{ emial: "x" }] } });
+    await flush();
+    assert.ok(hook.current.error instanceof ValidationError);
+    assert.equal(hook.current.loading, false);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("useSheet passes expect through and leaves the cached rows alone on conflict", async () => {
+  await withSheets({ gvizRows: [[1, "Ada", "free"]] }, async (calls) => {
+    const hook = sheetHook(sheetFor(userSchema()));
+    await flush();
+    const rows = hook.current.rows;
+    const opts = { expect: { plan: "free" } };
+    await act(async () => {
+      await assert.rejects(hook.current.update({ id: 1 }, { plan: "team" }, opts), { name: "ConflictError" });
+      await assert.rejects(hook.current.delete({ id: 1 }, opts), { name: "ConflictError" });
+    });
+    assert.equal(hook.current.rows, rows);
+    assert.deepEqual(hook.current.cache.get(1), { id: 1, name: "Ada", plan: "free" });
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "GET"]);
+  });
 });
 
 test("a failed initial load lands in error and refresh() retries", async () => {

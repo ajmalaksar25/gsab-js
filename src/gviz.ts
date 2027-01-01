@@ -111,9 +111,9 @@ export async function runGvizQuery(id: string, sql: string, opts: GvizOptions = 
   return parseGvizResponse(resp.text, opts.dropUnlabeled, resp);
 }
 
-export async function readGvizColumns(id: string, opts: GvizOptions = {}): Promise<Map<string, string>> {
+export async function readGvizColumns(id: string, opts: GvizOptions = {}): Promise<{ name: string; letter: string }[]> {
   const resp = await fetchGviz(id, "SELECT * LIMIT 1", opts);
   const { cols = [] } = parseGvizTable(resp.text, resp);
-  return new Map(cols.flatMap((c) => (c.label && c.id ? [[c.label, c.id] as const] : [])));
+  return cols.flatMap((c) => (c.label && c.id ? [{ name: c.label, letter: c.id }] : []));
 }
 

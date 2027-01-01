@@ -1,6 +1,6 @@
-import { coerceRows, coerceValue, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
+import { coerceRows, coerceValue, equalTo, recordToRow, rowToRecord, stableStringify, toCell } from "./coerce";
 import { diffKeepingUnchanged, rowKey } from "./diff";
-import { NotFoundError, ValidationError } from "./errors";
+import { ConflictError, NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
 import type { GvizOptions } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
@@ -107,7 +107,12 @@ export interface ReadOptions<TRow extends Row = Row> {
   fields?: (keyof TRow & string) | readonly (keyof TRow & string)[];
 }
 
-export interface DeleteOptions {
+export interface UpdateOptions<TRow extends Row = Row> {
+  /** Every matching row must still have these values. Sheets cannot make the check and write atomic. */
+  expect?: Partial<TRow>;
+}
+
+export interface DeleteOptions<TRow extends Row = Row> extends UpdateOptions<TRow> {
   /** Required when the manager's AccessPolicy sets confirmDestructive. */
   confirm?: boolean;
 }
@@ -243,9 +248,14 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     return runGvizQuery(this._id, sql, await this._gvizOptions(opts));
   }
 
-  async _liveColumns(signal?: AbortSignal): Promise<(field: string) => string> {
+  /** Read the current header names and column letters for query(). */
+  async columns(signal?: AbortSignal): Promise<{ name: string; letter: string }[]> {
     this._requireSheet();
-    const columns = await readGvizColumns(this._id, await this._gvizOptions({ signal }));
+    return readGvizColumns(this._id, await this._gvizOptions({ signal }));
+  }
+
+  async _liveColumns(signal?: AbortSignal): Promise<(field: string) => string> {
+    const columns = new Map((await this.columns(signal)).map(({ name, letter }) => [name, letter]));
     return (field) => {
       const letter = columns.get(field);
       if (letter) return letter;
@@ -336,6 +346,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _readRows(filters: Filters<TRow> | undefined, opts: ReadOptions<TRow> = {}): Promise<Row[]> {
+    if (filters && this.schema) this._assertKnownFields(filterFields(filters), "read() filter");
     assertNonNegativeInteger(opts.limit, "read limit");
     assertNonNegativeInteger(opts.offset, "read offset");
     const sortTerms = opts.sort !== undefined ? normalizeSort(opts.sort, this.schema) : [];
@@ -591,11 +602,37 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     return { headers, cells };
   }
 
+  private async _matchingRows(filters: Filters<TRow>, expect?: Partial<TRow>) {
+    let checks: { field: string; equals: (value: unknown) => boolean }[] = [];
+    if (expect !== undefined) {
+      this._assertRecord(expect, "expect");
+      const fields = Object.keys(expect);
+      if (!fields.length) throw new ValidationError("expect needs at least one field to check.");
+      this._assertKnownFields(fields, "expect");
+      checks = fields.map((field) => ({
+        field,
+        equals: equalTo(coerceValue(expect[field], this.schema?.fields[field]?.type)),
+      }));
+    }
+    const grid = await this._grid();
+    const isMatch = rowMatcher(filters, this.schema);
+    const matches = grid.rows.filter((x) => isMatch(x.record));
+    if (checks.length) {
+      const unknown = !this.schema && checks.find(({ field }) => !grid.headers.includes(field));
+      if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
+      const conflicts = matches
+        .filter(({ record }) => checks.some(({ field, equals }) => !equals(record[field] ?? null)))
+        .map(({ record }) => record);
+      if (conflicts.length) throw new ConflictError(conflicts);
+    }
+    return { grid, matches };
+  }
+
   /** Update every row matching `filters` with `updates` (omitted fields keep their value).
    *  Returns the number of rows changed. */
-  async update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
+  async update(filters: Filters<TRow>, updates: Partial<TInsert>, opts: UpdateOptions<TRow> = {}): Promise<number> {
     this._assertHasFilters(filters, "update");
-    return this._update(filters, updates);
+    return this._update(filters, updates, opts.expect);
   }
 
   /** Update every row with `updates`. Returns the number of rows changed. */
@@ -603,15 +640,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     return this._update({} as Filters<TRow>, updates);
   }
 
-  private async _update(filters: Filters<TRow>, updates: Partial<TInsert>): Promise<number> {
+  private async _update(filters: Filters<TRow>, updates: Partial<TInsert>, expect?: Partial<TRow>): Promise<number> {
     this._ensureWritable("update");
     this._assertRecord(updates, "update() updates");
     this._assertKnownFields(filterFields(filters), "update() filter");
     this._assertKnownFields(Object.keys(updates), "update()");
     if (this.schema) validateRecord(this.schema, updates, true);
-    const grid = await this._grid();
-    const isMatch = rowMatcher(filters, this.schema);
-    const matches = grid.rows.filter((x) => isMatch(x.record));
+    const { grid, matches } = await this._matchingRows(filters, expect);
     if (!matches.length) return 0;
 
     const updatesByRow = new Map<number, Row>();
@@ -626,23 +661,21 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   /** Delete every row matching `filters`. Returns the number of rows deleted. */
-  async delete(filters: Filters<TRow>, opts: DeleteOptions = {}): Promise<number> {
+  async delete(filters: Filters<TRow>, opts: DeleteOptions<TRow> = {}): Promise<number> {
     this._assertHasFilters(filters, "delete");
     return this._delete(filters, opts);
   }
 
   /** Delete every row, keeping the header. Returns the number of rows deleted. */
-  async deleteAll(opts: DeleteOptions = {}): Promise<number> {
+  async deleteAll(opts: Pick<DeleteOptions, "confirm"> = {}): Promise<number> {
     return this._delete({} as Filters<TRow>, opts);
   }
 
-  private async _delete(filters: Filters<TRow>, opts: DeleteOptions): Promise<number> {
+  private async _delete(filters: Filters<TRow>, opts: DeleteOptions<TRow>): Promise<number> {
     this._ensureWritable("delete");
     this.policy.ensureDestructiveOk("delete", opts.confirm);
     this._assertKnownFields(filterFields(filters), "delete() filter");
-    const grid = await this._grid();
-    const isMatch = rowMatcher(filters, this.schema);
-    const matches = grid.rows.filter((x) => isMatch(x.record));
+    const { matches } = await this._matchingRows(filters, opts.expect);
     if (!matches.length) return 0;
     const gid = await this._liveSheetGid();
     // Sheets applies batchUpdate requests in order, so delete bottom-up to keep lower indices valid.
@@ -788,7 +821,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   /** Delete the entire spreadsheet through Drive. If Drive deletion is unavailable because of
    *  scope/permission/configuration, clear this tab's data rows instead (the Python fallback). */
-  async deleteSheet(opts: DeleteOptions = {}): Promise<void> {
+  async deleteSheet(opts: Pick<DeleteOptions, "confirm"> = {}): Promise<void> {
     this._ensureWritable("delete_sheet");
     this.policy.ensureDestructiveOk("delete_sheet", opts.confirm);
     const id = this._id;

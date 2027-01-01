@@ -10,7 +10,7 @@ export type {
   ServiceAccountKey,
 } from "./auth";
 export { SheetManager, withValidator } from "./manager";
-export type { ChangeSet, WatchOptions, ReadOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions, UpsertInput } from "./manager";
+export type { ChangeSet, WatchOptions, ReadOptions, UpdateOptions, DeleteOptions, Row, Filters, FilterOperators, ShareRole, SheetManagerOptions, UpsertInput } from "./manager";
 export { SheetCache, createCache } from "./cache";
 export type { CacheOptions, CacheEvent } from "./cache";
 export { Schema, FieldType, normalizeSchema, defineSchema } from "./schema";
@@ -46,6 +46,7 @@ export {
   QuotaExceededError,
   ValidationError,
   DuplicateKeyError,
+  ConflictError,
   APIError,
   PolicyError,
 } from "./errors";

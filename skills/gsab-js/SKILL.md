@@ -16,6 +16,11 @@ libraries used by `loopbackAuth()` are optional dependencies and lazy-loaded onl
 
 ## Read a PUBLIC sheet — zero auth, works in the browser
 
+Use the link from the address bar or Share. Publish to web links lack the spreadsheet
+id and throw `ValidationError`. Use `await db.columns()` for the live column letters
+on public or signed-in sheets. It skips blank headers and returns entries like
+`{ name: "id", letter: "A" }` in sheet order.
+
 ```js
 import { connect } from "gsab-js";
 const db = connect("<sheet url or id>").sheet();          // "anyone with link" sheet
@@ -45,8 +50,11 @@ await db.update({ id: { $gt: 0 } }, { plan: "pro" });
 ```
 
 Plain object schemas, `new Schema(...)`, and schemaless `.sheet()` remain valid; untyped rows
-are `Record<string, unknown>`, live in the first tab, and keep numbers/booleans. `InferRow<typeof users>` and `InferInsert<typeof users>` are
+are `Record<string, unknown>`, use the link's `gid` or the first tab, and keep numbers/booleans. `InferRow<typeof users>` and `InferInsert<typeof users>` are
 exported when a manual annotation is unavoidable.
+
+With a schema, unknown filter fields throw `ValidationError` before any request, including
+inside `$or`, watches and caches. `useSheet` reports bad read filters in `error`.
 
 ## Authed CRUD (Node local dev)
 
@@ -69,6 +77,22 @@ client secrets", run `pip install --upgrade gsab && gsab auth login` once, or pa
 with a Google OAuth client of type Desktop app.
 Its Google libraries are optional dependencies; a missing-dependency error means install them
 (or don't use `--omit=optional`).
+
+## Check for edits
+
+```js
+await db.update({ id: 1 }, { plan: "pro" }, { expect: { plan: "free" } });
+await db.delete({ id: 2 }, { expect: { age: null }, confirm: true });
+```
+
+Pass the last values the editor saw. The check uses the existing read and compares by
+column type. Use `null` for an empty cell. An empty `expect` or unknown field throws
+`ValidationError`. With no schema, use live header names.
+
+If any matching row differs, the call writes nothing and throws `ConflictError`.
+`error.conflicts` contains the current rows that differ. Re-read before retrying.
+No match returns `0`. This also works through `useSheet`. Sheets has no conditional
+write, so an edit between the check and write can still be missed.
 
 ## Ergonomic reads, lookup helpers, and safe query builder
 
@@ -238,7 +262,7 @@ const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
 - Writes follow the live header row, so columns may be moved. A schema field without a column
   gets one on the right; an empty tab gets the header row first.
 - `update()`/`upsert()` write per-cell: concurrent edits to different fields of a row are
-  safe; a same-cell edit is last-write-wins (Sheets has no transactions or conditional writes).
+  safe. Without `expect`, the last write to a cell wins.
 - Physical row indices are not stable identity. Concurrent row inserts above rows, concurrent
   deletes, or manual edits in the Sheets UI shift positions. `unique`/`primaryKey` checks are
   read-check-write, so concurrent inserts of the same new key can race.
@@ -246,7 +270,7 @@ const stats = useQuery(db, "SELECT A, D ORDER BY D DESC LIMIT 10", {
   earlier chunks applied. `delete()` coalesces contiguous rows and deletes bottom-up.
 - Use `bulkUpsert()` for imports/sync jobs; use an `AccessPolicy` for agent-facing or
   production managers, and require `confirmDestructive` anywhere deletes are possible.
-- Errors subclass `GSABError` (AuthError, ValidationError, DuplicateKeyError, NotFoundError,
+- Errors subclass `GSABError` (AuthError, ValidationError, DuplicateKeyError, ConflictError, NotFoundError,
   PermissionDeniedError, QuotaExceededError, APIError, PolicyError) — messages state the fix; surface them.
 - Rate limits: ~60 reads+writes/min/user on Google's API. Poll at ≥2000ms; share one
   `createCache` rather than N pollers.

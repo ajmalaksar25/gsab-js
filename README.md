@@ -40,6 +40,9 @@ for await (const change of db.watch({ interval: 2000 })) {
 }
 ```
 
+Copy the link from the address bar or **Share**. A **Publish to web** link
+(`…/d/e/…/pub` or `…/pubhtml`) lacks the spreadsheet id and throws `ValidationError`.
+
 Without a schema, `.sheet()` reads and writes the tab in the URL's `gid` (`…/edit#gid=123`), or the first tab when
 there is none. A schema's name always wins over the `gid`.
 
@@ -57,6 +60,10 @@ await db.read({ $or: [{ plan: "pro" }, { age: { $gte: 30 } }], active: true });
 `$or` works wherever a filter object does (`read`, `findOne`, `count`, `update`, `delete`,
 `watch`, caches and hooks), and is applied in your process, not by Google. `{ $or: [] }` matches
 no rows. The `select()` builder has no OR: its `where()` calls are always ANDed.
+
+With a schema, an unknown filter field throws `ValidationError` before any request, even
+inside `$or`. `useSheet` reports a bad read filter in `error`. With a shared cache, set
+`filters` on `createCache()`. Without a schema, filters can use any field name.
 
 `update()` and `delete()` need at least one condition, so a blank filter can't wipe the sheet. To
 take every row on purpose, call `updateAll(updates)` or `deleteAll()`.
@@ -355,6 +362,16 @@ const total = await db.count({ active: true });
 const col = db.column("email");   // "G" for the seventh schema field (AA, AB, … after Z), in schema order
 ```
 
+Use `columns()` to find the letters for `query()`. It reads the live header row on public
+and signed-in sheets, even without a schema. It skips blank headers and keeps the actual
+letters, including gaps.
+
+```js
+const tab = connect(SHEET_URL).sheet();
+await tab.columns(); // [{ name: "id", letter: "A" }, { name: "plan", letter: "C" }]
+await tab.query("SELECT A, C");
+```
+
 For server-side filtering/sorting, `select()` builds injection-safe gviz SQL. Field names are
 translated to column letters and values are emitted as quoted typed literals — never string-
 interpolated raw:
@@ -466,14 +483,36 @@ const policy = loadAccessPolicy("./gsab-policy.json");
 saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately not serialized
 ```
 
+## Check for edits before saving
+
+Pass the values you last saw as `expect` to `update()` or `delete()`. For example, upgrade
+a user only if their plan is still free, or delete a user only if they are still inactive.
+
+```js
+await db.update({ id: 1 }, { plan: "pro" }, { expect: { plan: "free" } });
+await db.delete({ id: 2 }, { expect: { active: false }, confirm: true });
+```
+
+Every matching row must have all the expected values. If any differ, the call writes
+nothing and throws `ConflictError`. The `error.conflicts` array holds the current rows that
+differ, in sheet order. Re-read before retrying. If no rows match the filter, the call
+returns `0`. The same options work through `useSheet`.
+
+Values compare by column type, as in filters. Use `null` for an empty cell. An empty
+`expect` or an unknown field throws `ValidationError`. Without a schema, the header
+names determine which fields you can check.
+
+The check uses the write's existing read. **Sheets has no conditional write.** An edit
+between the check and the write can still be missed.
+
 ## Sheets API behavior and concurrency notes
 
 - Writes go to the column whose live header matches the field, so columns can be reordered or
   added by hand. A schema field with no column yet gets one to the right of the existing data,
   and an empty tab gets the schema's header row first.
 - `update()` and the update branch of `upsert()` write only the **changed cells**, so two
-  clients editing *different fields of the same row* don't clobber each other. A true
-  same-cell edit is last-write-wins.
+  clients editing *different fields of the same row* don't clobber each other. Without
+  `expect`, the last write to a cell wins.
 - Large `bulkInsert()` and `values:batchUpdate` writes are chunked (500 rows/ranges per
   request) to stay well below Sheets payload limits. A failure part-way through a bulk write
   can leave earlier chunks applied — Sheets has no transactions.
@@ -487,7 +526,7 @@ saveAccessPolicy(policy, "./gsab-policy.json"); // onActivity is deliberately no
 - A1 tab ranges are quoted and apostrophes escaped (`'Team''s Sheet'!A1`), including tabs
   with spaces.
 
-Errors subclass `GSABError` (`AuthError`, `ValidationError`, `DuplicateKeyError`,
+Errors subclass `GSABError` (`AuthError`, `ValidationError`, `DuplicateKeyError`, `ConflictError`,
 `NotFoundError`, `PermissionDeniedError`, `QuotaExceededError`, `APIError`, `PolicyError`) and carry
 plain-language remediation. The Sheets/Drive API retry layer retries transient status codes
 and rate-limit 403s for idempotent requests only; non-idempotent POSTs are never retried
