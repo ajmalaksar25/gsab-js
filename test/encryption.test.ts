@@ -277,6 +277,7 @@ test("encryption set before the sheet is opened counts, and a later change stops
     const changes = [
       () => { fields.plain.encrypted = false; },
       () => { fields.id.encrypted = true; },
+      () => { fields.added = { type: "string", encrypted: true }; },
       () => { late.fields = { id: { type: "integer" }, note: { type: "string" } }; },
     ];
     for (const change of changes) {
@@ -286,6 +287,7 @@ test("encryption set before the sheet is opened counts, and a later change stops
       await assert.rejects(manager.insert({ id: 3, note: "x", plain: "y" }), EncryptionError);
       await assert.rejects(manager.update({ id: 1 }, { note: "x" }), EncryptionError);
       await assert.rejects(manager.upsert({ id: 1, note: "x" }, { key: "id" }), EncryptionError);
+      assert.throws(() => manager.select("id").where("note", "=", "x"), EncryptionError);
       assert.equal(calls.length, 0);
     }
   });

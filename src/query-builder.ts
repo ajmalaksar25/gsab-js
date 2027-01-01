@@ -111,6 +111,7 @@ export class QueryBuilder<TRow extends Row = Row> {
 
   private assertQueryable(field: string): void {
     this.manager.column(field);
+    this.manager._assertSameEncryption();
     if (this.manager.schema?.fields[field]?.encrypted) {
       throw new ValidationError(`Google cannot filter or sort encrypted field '${field}'. Use read() instead.`);
     }

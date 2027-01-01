@@ -212,7 +212,11 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _ensureWritable(op: string): void {
     this._requireSheet();
     this.policy.ensureWritable(op);
-    if (String(this.schema?.encryptedFields ?? []) !== String(this.#encrypted)) {
+    this._assertSameEncryption();
+  }
+
+  _assertSameEncryption(): void {
+    if (stableStringify(this.schema?.encryptedFields ?? []) !== stableStringify(this.#encrypted)) {
       throw new EncryptionError("The schema's encrypted fields changed after this sheet was opened. Call .sheet() again.");
     }
   }
@@ -665,7 +669,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const matches = grid.rows.filter((x) => isMatch(x.record));
     if (checks.length) {
       const assertPresent = (row: Row) => {
-        const unknown = checks.find(({ field }) => ![Object.keys(row), this.schema?.fieldNames, grid.headers].some((names) => names?.includes(field)));
+        const unknown = checks.find(
+          ({ field }) => !Object.hasOwn(row, field) && !this.schema?.fieldNames.includes(field) && !grid.headers.includes(field),
+        );
         if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
       };
       if (!this.validator) assertPresent({});

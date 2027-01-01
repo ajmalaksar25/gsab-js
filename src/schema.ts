@@ -124,7 +124,7 @@ export class Schema<
   }
 
   get encryptedFields(): string[] {
-    return this.fieldNames.filter((n) => this.fields[n]?.encrypted);
+    return Object.keys(this.fields).filter((n) => this.fields[n].encrypted);
   }
 }
 
