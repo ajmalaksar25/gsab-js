@@ -216,7 +216,6 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     this._assertSameFields();
   }
 
-  /** Writes only know the fields a schema was defined with, so a later one would be lost without a word. */
   private _assertSameFields(): void {
     const { schema } = this;
     if (!schema) return;

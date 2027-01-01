@@ -54,7 +54,6 @@ test("Python gsab encode_cell fixtures and JS writes agree on all seven field ty
   const fields = Object.values(FieldType);
   const all = makeSchema(Object.fromEntries(fields.map((type) => [type, { type, encrypted: true }])));
   const manager = connection.sheet(all, { encryptionKey });
-  // gsab fd8dd5b, cryptography 51.0.1, 32 zero bytes as the test key.
   const python = JSON.parse(readFileSync(new URL("./fixtures/fernet/python.json", import.meta.url), "utf8"));
   const row = {
     string: "Café 🗝", integer: -42, float: 1.25, boolean: false,

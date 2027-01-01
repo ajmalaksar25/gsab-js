@@ -5,7 +5,6 @@ export function fieldEncryption(key?: string): Fernet["transform"] {
   const node = globalThis.process;
   const secret = key ?? (node?.versions?.node ? node.env?.ENCRYPTION_KEY : undefined);
   if (!secret) throw new EncryptionError("Encrypted fields require encryptionKey or ENCRYPTION_KEY.");
-  // A padded 32-byte key ends with two zero pad bits in the last digit, then "=".
   if (typeof secret !== "string" || !/^[\w-]{42}[AEIMQUYcgkosw048]=$/.test(secret)) {
     throw new EncryptionError("Expected a Fernet key (32 bytes in URL-safe base64).");
   }

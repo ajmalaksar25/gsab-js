@@ -136,7 +136,6 @@ export function defineSchema<const TFields extends Record<string, FieldDef>>(def
   return new Schema(def) as Schema<InferRowFields<TFields>, InferInsertFields<TFields>, PrimaryKeyOf<TFields>>;
 }
 
-/** Whether `name` is a field the schema was defined with and still has. */
 export function hasField({ fields, fieldNames }: Schema, name: string): boolean {
   return fieldNames.includes(name) && Object.hasOwn(fields, name) && Boolean(fields[name]);
 }
