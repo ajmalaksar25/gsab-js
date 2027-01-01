@@ -248,7 +248,7 @@ export function useQuery<TRow extends Row = Row>(
   useEffect(() => {
     if (source.current !== manager) {
       source.current = manager;
-      update({ source: manager, rows: [] });
+      update({ source: manager, rows: [], error: undefined });
     }
     if (!enabled) {
       request.current += 1;

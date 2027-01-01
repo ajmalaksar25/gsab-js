@@ -649,3 +649,17 @@ test("useQuery never shows the old manager's rows under a new manager", async ()
   await act(async () => refreshOld());
   assert.deepEqual([Math.max(...shown), (hook.current.error as Error).message], [0, "wrong key"]);
 });
+
+test("a disabled useQuery does not inherit the old manager's error", async () => {
+  let manager = queryManager([], () => { throw new Error("old"); });
+  let enabled = true;
+  const hook = renderHook(() => useQuery(manager, "SELECT A", { interval: 60_000, enabled }), strict);
+  await flush();
+  assert.equal((hook.current.error as Error).message, "old");
+  manager = queryManager([{ id: 1 }]);
+  enabled = false;
+  hook.rerender();
+  await flush();
+  assert.deepEqual([hook.current.error, hook.current.rows, hook.current.loading], [undefined, [], false]);
+});
+

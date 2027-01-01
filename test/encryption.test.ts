@@ -5,7 +5,7 @@ import { inspect } from "node:util";
 import { getCrypto } from "../src/crypto.ts";
 import { importFernet } from "../src/fernet.ts";
 import {
-  ConflictError, connect, createCache, defineSchema, DuplicateKeyError, EncryptionError, FieldType, ValidationError,
+  ConflictError, connect, createCache, defineSchema, DuplicateKeyError, EncryptionError, FieldType, Schema, ValidationError,
 } from "../src/index.ts";
 import type { Row } from "../src/index.ts";
 import { appendCalls, cellBatches, gvizPayload, hasCellWrite, makeSchema, SID, withFetch, withSheets } from "./helpers.ts";
@@ -265,15 +265,29 @@ test("expect tells JSON types apart", async () => {
   }
 });
 
-test("encryption cannot be switched on or off after the schema is built", async () => {
-  const note = { type: "string" as const, encrypted: true };
-  const late = makeSchema({ id: { type: "integer" }, note });
-  const manager = connection.sheet(late, { encryptionKey });
-  note.encrypted = false;
-  assert.throws(() => { (late.fields.note as any).encrypted = false; }, TypeError);
-  await withSheets({ grid: [["id", "note"]] }, async (calls) => {
-    await manager.insert({ id: 1, note: "private" });
-    assert.match(appendCalls(calls)[0].body.values[0][1], /^gAAAA/);
+test("encryption set before the sheet is opened counts, and a later change stops every write", async () => {
+  class Column { type = "string" as const; get encrypted() { return true; } }
+  const fields: any = { id: { type: "integer" }, note: new Column(), plain: { type: "string" } };
+  const late = new Schema({ name: "t", fields });
+  fields.plain.encrypted = true;
+  const open = () => connection.sheet(late, { encryptionKey });
+  await withSheets({ grid: [["id", "note", "plain"], [1, "", ""]] }, async (calls) => {
+    await open().insert({ id: 2, note: "private", plain: "late" });
+    for (const cell of appendCalls(calls)[0].body.values[0].slice(1)) assert.match(cell, /^gAAAA/);
+    const changes = [
+      () => { fields.plain.encrypted = false; },
+      () => { fields.id.encrypted = true; },
+      () => { late.fields = { id: { type: "integer" }, note: { type: "string" } }; },
+    ];
+    for (const change of changes) {
+      const manager = open();
+      change();
+      calls.length = 0;
+      await assert.rejects(manager.insert({ id: 3, note: "x", plain: "y" }), EncryptionError);
+      await assert.rejects(manager.update({ id: 1 }, { note: "x" }), EncryptionError);
+      await assert.rejects(manager.upsert({ id: 1, note: "x" }, { key: "id" }), EncryptionError);
+      assert.equal(calls.length, 0);
+    }
   });
 });
 

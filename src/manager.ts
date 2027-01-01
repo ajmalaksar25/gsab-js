@@ -1,7 +1,7 @@
 import { chartRequest, prepareChart, type ChartOptions } from "./charts";
 import { coerceRows, coerceValue, recordToRow, rowToRecord, stableStringify, toFieldCell } from "./coerce";
 import { diffKeepingUnchanged, rowKey } from "./diff";
-import { ConflictError, NotFoundError, ValidationError } from "./errors";
+import { ConflictError, EncryptionError, NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
 import type { GvizOptions } from "./gviz";
 import { driveApi, sheetsApi } from "./rest";
@@ -164,6 +164,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _gidCache = new Map<string, number>();
   private _schemalessTab?: string;
   #cipher?: ReturnType<typeof fieldEncryption>;
+  readonly #encrypted: readonly string[];
   readonly _decodeQueryRows?: (rows: Row[]) => Promise<void>;
   private validator?: StandardSchemaV1<any, any>;
 
@@ -178,11 +179,13 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     this.policy =
       normalizeAccessPolicy(options.policy) ?? normalizeAccessPolicy(connection.policy) ?? new AccessPolicy();
     this.validator = options.validator ?? options.validate;
-    if (schema?.encryptedFields.length) {
+    const encrypted = schema?.encryptedFields ?? [];
+    this.#encrypted = encrypted;
+    if (schema && encrypted.length) {
       const cipher = fieldEncryption(options.encryptionKey);
       this.#cipher = cipher;
       this._decodeQueryRows = async (rows) => {
-        await cipher(rows, schema.encryptedFields, "decrypt");
+        await cipher(rows, encrypted, "decrypt");
         coerceRows(rows, schema);
       };
     }
@@ -209,6 +212,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _ensureWritable(op: string): void {
     this._requireSheet();
     this.policy.ensureWritable(op);
+    if (String(this.schema?.encryptedFields ?? []) !== String(this.#encrypted)) {
+      throw new EncryptionError("The schema's encrypted fields changed after this sheet was opened. Call .sheet() again.");
+    }
   }
 
   private get _tab(): string {
@@ -538,7 +544,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private _encryptedColumns(headers: string[]): number[] {
-    return headers.flatMap((name, i) => this.schema?.fields[name]?.encrypted ? [i] : []);
+    return headers.flatMap((name, i) => this.#encrypted.includes(name) ? [i] : []);
   }
 
   private async _append(headers: string[], rows: WrittenCell[][]): Promise<void> {
@@ -573,9 +579,8 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _cellWrites(headers: string[], rowIndex: number, fields: Row, encrypted?: WrittenCell[][]): CellWrite[] {
     return headers.flatMap((field, column) => {
       if (!Object.hasOwn(fields, field)) return [];
-      const def = this.schema?.fields[field];
-      const cell = [toFieldCell(fields[field], def)];
-      if (def?.encrypted) encrypted?.push(cell);
+      const cell = [toFieldCell(fields[field], this.schema?.fields[field])];
+      if (this.#encrypted.includes(field)) encrypted?.push(cell);
       return [{ range: this._range(`${colLetter(column)}${rowIndex}`), values: [cell] }];
     });
   }
@@ -641,9 +646,9 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
 
   private async _matchingRows(filters: Filters<TRow>, expect?: Partial<TRow>) {
     let checks: { field: string; text: string }[] = [];
-    const isLiteral = (field: string) => this.validator || this.schema?.fields[field]?.type === FieldType.JSON;
+    const isJson = (field: string) => this.schema?.fields[field]?.type === FieldType.JSON;
     const asText = (field: string, value: unknown) =>
-      stableStringify(value === "" && !isLiteral(field) ? null : value ?? null);
+      stableStringify(value === "" && !isJson(field) ? null : value ?? null);
     if (expect !== undefined) {
       this._assertRecord(expect, "expect");
       const fields = Object.keys(expect);
@@ -651,7 +656,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
       if (!this.validator) this._assertKnownFields(fields, "expect");
       checks = fields.map((field) => {
         const value = expect[field];
-        const typed = isLiteral(field) ? value : coerceValue(value, this.schema?.fields[field]?.type);
+        const typed = this.validator || isJson(field) ? value : coerceValue(value, this.schema?.fields[field]?.type);
         return { field, text: asText(field, typed) };
       });
     }
@@ -660,7 +665,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
     const matches = grid.rows.filter((x) => isMatch(x.record));
     if (checks.length) {
       const assertPresent = (row: Row) => {
-        const unknown = checks.find(({ field }) => !(field in row || this.schema?.fields[field] || grid.headers.includes(field)));
+        const unknown = checks.find(({ field }) => ![Object.keys(row), this.schema?.fieldNames, grid.headers].some((names) => names?.includes(field)));
         if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
       };
       if (!this.validator) assertPresent({});

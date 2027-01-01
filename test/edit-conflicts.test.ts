@@ -81,3 +81,21 @@ test("without a schema, expect checks the live headers and cell values", async (
     assert.ok(calls.every((c) => c.method === "GET"));
   });
 });
+
+test("a blank cell read through a validator is not a conflict", async () => {
+  const identity: any = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } };
+  await withSheets(RICH_MOCK, async () => {
+    const db = sheetFor(richSchema()).setValidator(identity);
+    const row: any = (await db.read())[1];
+    assert.equal(row.nullfield, "");
+    assert.equal(await db.update({ id: row.id }, { nick: "new" }, { expect: { nullfield: row.nullfield } }), 1);
+  });
+});
+
+test("an inherited property name is an unknown expectation", async () => {
+  const expect = JSON.parse('{"__proto__": {}}');
+  await withSheets({ grid: [["id"], [1]] }, async (calls) => {
+    await assert.rejects(gsab.connect({ spreadsheetId: SID, auth: { getToken: async () => "TOK" } }).sheet().delete({ id: 1 }, { expect }), gsab.ValidationError);
+    assert.ok(calls.every((call) => call.method === "GET" || call.method === undefined));
+  });
+});
