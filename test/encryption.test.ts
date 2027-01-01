@@ -358,3 +358,28 @@ test("a field added after the schema was defined stops writes instead of being d
     }
   }
 });
+
+test("a compiled module works as schema fields", async () => {
+  const module = Object.defineProperty({ id: { type: "integer", primaryKey: true }, note: { type: "string" } } as const, "__esModule", { value: true });
+  const manager = connection.sheet(new Schema({ name: "users", fields: module }));
+  await withSheets({ grid: [["id", "note"], [1, "a"]] }, async (calls) => {
+    assert.equal(await manager.update({ id: 1 }, { note: "b" }), 1);
+    await manager.insert({ id: 2, note: "c" });
+    assert.equal(cellBatches(calls).length, 1);
+    assert.equal(appendCalls(calls).length, 1);
+  });
+});
+
+test("a field removed after the schema was defined stops writes and filters on it", async () => {
+  const removals: ((fields: Row) => void)[] = [(f) => { delete f.qty; }, (f) => { f.qty = undefined; }];
+  for (const remove of removals) {
+    const users = makeSchema({ id: { type: "integer", primaryKey: true }, qty: { type: "integer" } });
+    remove(users.fields);
+    const manager = connection.sheet(users);
+    await withSheets({ grid: [["id", "qty"], [1, "1"]] }, async (calls) => {
+      await assert.rejects(manager.delete({ qty: { $ne: 1 } }), ValidationError);
+      await assert.rejects(manager.read({ qty: 1 }), ValidationError);
+      assert.equal(calls.length, 0);
+    });
+  }
+});

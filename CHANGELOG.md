@@ -5,7 +5,7 @@
 ### Writes
 
 - **`update()` and `delete()`** — pass `{ expect: { qty: 5 } }` to check the current values in the existing read. If any matching row differs, nothing is written. `ConflictError.conflicts` lists the current rows that differ. This also works through `useSheet`. An edit between the check and write can still be missed.
-- **Fields added to `schema.fields` later** — writes, and filters on those fields, now throw `ValidationError`. Writes could report success and drop the value. Define the schema again with every field.
+- **Fields added to or removed from `schema.fields` later** — writes, and filters on those fields, now throw `ValidationError`. A write could report success and drop the value. Define the schema again with every field.
 - **Invalid expectations** — an empty `expect` or an unknown field throws `ValidationError`. Use `null` for an empty cell.
 
 ### Reads and connections

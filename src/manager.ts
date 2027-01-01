@@ -212,17 +212,22 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _ensureWritable(op: string): void {
     this._requireSheet();
     this.policy.ensureWritable(op);
-    this._assertNoAddedFields();
     this._assertSameEncryption();
+    this._assertSameFields();
   }
 
   /** Writes only know the fields a schema was defined with, so a later one would be lost without a word. */
-  private _assertNoAddedFields(): void {
+  private _assertSameFields(): void {
     const { schema } = this;
-    const added = Object.getOwnPropertyNames(schema?.fields ?? {}).filter((n) => !schema?.fieldNames.includes(n));
-    if (added.length) {
+    if (!schema) return;
+    const { fields, fieldNames } = schema;
+    // A compiled module used as `fields` also carries __esModule, which is not a definition.
+    const added = Object.getOwnPropertyNames(fields).filter((n) => isRecord(fields[n]) && !fieldNames.includes(n));
+    const removed = fieldNames.filter((n) => !fields[n]);
+    if (added.length || removed.length) {
       throw new ValidationError(
-        `Added to the schema after it was defined: ${added.join(", ")}. Define the schema again with every field, then call .sheet() again.`,
+        `The schema's fields changed after it was defined: ${[...added, ...removed].join(", ")}. ` +
+          "Define the schema again with every field, then call .sheet() again.",
       );
     }
   }
@@ -307,7 +312,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   private _assertKnownFields(fields: string[], what: string): void {
     const { schema } = this;
     if (!schema) return;
-    const unknown = fields.filter((f) => !schema.fieldNames.includes(f));
+    const unknown = fields.filter((f) => !schema.fieldNames.includes(f) || !schema.fields[f]);
     if (unknown.length) {
       throw new ValidationError(
         `${what} field(s) not in the schema: ${unknown.join(", ")}. ` +
