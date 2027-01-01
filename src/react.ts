@@ -224,6 +224,7 @@ export function useQuery<TRow extends Row = Row>(
     error: undefined,
   }));
   const latest = useRef(state);
+  const source = useRef(manager);
   const update = useCallback((patch: Partial<State<TRow>>) => {
     setState((latest.current = { ...latest.current, ...patch }));
   }, []);
@@ -244,6 +245,10 @@ export function useQuery<TRow extends Row = Row>(
   }, [manager, sql, enabled, update]);
 
   useEffect(() => {
+    if (source.current !== manager) {
+      source.current = manager;
+      update({ rows: [] });
+    }
     if (!enabled) {
       request.current += 1;
       update({ loading: false });

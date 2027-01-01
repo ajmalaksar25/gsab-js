@@ -1,5 +1,6 @@
 import { ValidationError } from "./errors";
 import { assertNonNegativeInteger } from "./rows";
+import type { Schema } from "./schema";
 
 const kinds = ["AREA", "BAR", "COLUMN", "COMBO", "LINE", "PIE", "SCATTER", "STEPPED_AREA"] as const;
 type Kind = (typeof kinds)[number];
@@ -29,7 +30,7 @@ interface PreparedChart {
   anchorCol?: number;
 }
 
-export function prepareChart(options: ChartOptions, schemaFields?: readonly string[]): PreparedChart {
+export function prepareChart(options: ChartOptions, schema?: Schema): PreparedChart {
   const { x, y, title, anchorCol } = options;
   const kind = (options.kind ?? "COLUMN").toUpperCase() as Kind;
   if (!kinds.includes(kind)) {
@@ -39,7 +40,11 @@ export function prepareChart(options: ChartOptions, schemaFields?: readonly stri
   if (!fields?.length) throw new ValidationError("chart() needs at least one y field to plot.");
   if (kind === "PIE" && fields.length > 1) throw new ValidationError("PIE charts need exactly one y field.");
   assertNonNegativeInteger(anchorCol, "anchorCol");
-  if (schemaFields) checkFields([x, ...fields], schemaFields);
+  if (schema) {
+    checkFields([x, ...fields], schema.fieldNames);
+    const encrypted = [x, ...fields].find((name) => schema.fields[name].encrypted);
+    if (encrypted) throw new ValidationError(`Google cannot chart encrypted field '${encrypted}'.`);
+  }
   return { kind, x, fields, title, anchorCol };
 }
 

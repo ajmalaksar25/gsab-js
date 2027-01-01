@@ -1,5 +1,5 @@
 import { chartRequest, prepareChart, type ChartOptions } from "./charts";
-import { coerceRows, coerceValue, equalTo, recordToRow, rowToRecord, stableStringify, toFieldCell } from "./coerce";
+import { coerceRows, coerceValue, recordToRow, rowToRecord, stableStringify, toFieldCell } from "./coerce";
 import { diffKeepingUnchanged, rowKey } from "./diff";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
 import { readGvizColumns, runGvizQuery } from "./gviz";
@@ -10,6 +10,7 @@ import { fieldEncryption } from "./encryption";
 import { sleep } from "./util";
 import { applyDefaults, validateRecord } from "./validate";
 import type { SheetConnection } from "./connection";
+import { FieldType } from "./schema";
 import type { Schema } from "./schema";
 import { AccessPolicy, normalizeAccessPolicy } from "./policy";
 import type { AccessPolicyOptions } from "./policy";
@@ -369,7 +370,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _readRows(filters: Filters<TRow> | undefined, opts: ReadOptions<TRow> = {}): Promise<Row[]> {
-    if (filters && this.schema) this._assertKnownFields(filterFields(filters), "read() filter");
+    if (filters && !this.validator) this._assertKnownFields(filterFields(filters), "read() filter");
     assertNonNegativeInteger(opts.limit, "read limit");
     assertNonNegativeInteger(opts.offset, "read offset");
     const sortTerms = opts.sort !== undefined ? normalizeSort(opts.sort, this.schema) : [];
@@ -639,26 +640,30 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   }
 
   private async _matchingRows(filters: Filters<TRow>, expect?: Partial<TRow>) {
-    let checks: { field: string; equals: (value: unknown) => boolean }[] = [];
+    let checks: { field: string; text: string }[] = [];
+    const asText = (value: unknown) => stableStringify(value === "" ? null : value ?? null);
     if (expect !== undefined) {
       this._assertRecord(expect, "expect");
       const fields = Object.keys(expect);
       if (!fields.length) throw new ValidationError("expect needs at least one field to check.");
-      this._assertKnownFields(fields, "expect");
-      checks = fields.map((field) => ({
-        field,
-        equals: equalTo(coerceValue(expect[field], this.schema?.fields[field]?.type)),
-      }));
+      if (!this.validator) this._assertKnownFields(fields, "expect");
+      checks = fields.map((field) => {
+        const type = this.schema?.fields[field]?.type;
+        const asRead = this.validator || type === FieldType.JSON;
+        return { field, text: asText(asRead ? expect[field] : coerceValue(expect[field], type)) };
+      });
     }
     const grid = await this._grid();
     const isMatch = rowMatcher(filters, this.schema);
     const matches = grid.rows.filter((x) => isMatch(x.record));
     if (checks.length) {
-      const unknown = !this.schema && checks.find(({ field }) => !grid.headers.includes(field));
+      const unknown = !this.schema && !this.validator && checks.find(({ field }) => !grid.headers.includes(field));
       if (unknown) throw new ValidationError(`Unknown expect field '${unknown.field}'. Check the sheet headers.`);
-      const conflicts = matches
-        .filter(({ record }) => checks.some(({ field, equals }) => !equals(record[field] ?? null)))
-        .map(({ record }) => record);
+      const conflicts: Row[] = [];
+      for (const { rowIndex, record } of matches) {
+        const seen = this.validator ? await this._validateStandard({ ...record }, `row ${rowIndex}`) : record;
+        if (checks.some(({ field, text }) => asText(seen[field]) !== text)) conflicts.push(seen);
+      }
       if (conflicts.length) throw new ConflictError(conflicts);
     }
     return { grid, matches };
@@ -815,7 +820,7 @@ export class SheetManager<TRow extends Row = Row, TInsert extends Row = TRow, TK
   /** Embed a native chart in this tab and return its chart id. */
   async chart(options: ChartOptions<keyof TRow & string>): Promise<number> {
     this._ensureWritable("chart");
-    const chart = prepareChart(options, this.schema?.fieldNames);
+    const chart = prepareChart(options, this.schema);
     const grid = await this._grid();
     const gid = grid.gid ?? await this._liveSheetGid();
     const result = await this._batchUpdate([chartRequest(chart, gid, this._tab, grid)]);

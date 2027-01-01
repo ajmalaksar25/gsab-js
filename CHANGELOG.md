@@ -10,13 +10,13 @@
 ### Reads and connections
 
 - **`columns()`** — lists the live header names and letters for `query()`, skipping blank headers. It works with or without a schema and follows the same tab selection as `read()`.
-- **Unknown filter fields** — with a schema, `read()`, `findOne()`, `count()`, `watch()` and caches now reject unknown fields before any request, even inside `$or`. Previously a typo could silently match no rows. `useSheet` returns the `ValidationError` in `error`. Schemaless filters are unchanged.
+- **Unknown filter fields** — with a schema, `read()`, `findOne()`, `count()`, `watch()` and caches now reject unknown fields before any request, even inside `$or`. Previously a typo could silently match no rows. `useSheet` returns the `ValidationError` in `error`. Schemaless filters are unchanged, and so are sheets with a validator, which can add fields of its own.
 - **Publish to web links** — `parseSheetId()` and `connect()` now throw `ValidationError` for `/d/e/…` links. They used to take `e` as the spreadsheet id. Copy the link from the address bar or Share.
 - **Cancelled sign-in** — `loopbackAuth()` and `npx gsab-js env` now throw an `AuthError` that says so when Google sign-in is cancelled or fails. It used to be a plain `Error: access_denied`.
 
 ### Charts
 
-- **`chart()`** — `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field.
+- **`chart()`** — `sheet.chart({ x: "month", y: ["sales", "cost"], kind: "line" })` adds a native chart to the tab and returns its id. It finds columns by their current headers. Pie charts take one y field. Encrypted fields are refused.
 
 ### Encryption
 

@@ -630,3 +630,14 @@ test("useSheet and useQuery keep the same rows when only the encrypted cells' IV
     assert.equal(query.current.rows, first[1]);
   });
 });
+
+test("useQuery drops the old manager's rows when the manager changes", async () => {
+  let manager = queryManager([{ note: "private" }]);
+  const hook = renderHook(() => useQuery(manager, "SELECT A", { interval: 60_000 }));
+  await flush();
+  assert.equal(hook.current.rows.length, 1);
+  manager = queryManager([], () => { throw new Error("wrong key"); });
+  hook.rerender();
+  await flush();
+  assert.deepEqual([hook.current.rows, (hook.current.error as Error).message], [[], "wrong key"]);
+});

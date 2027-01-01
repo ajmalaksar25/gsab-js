@@ -108,13 +108,11 @@ export class Schema<
   fieldNames: string[];
   primaryKey: string | null;
   uniqueFields: string[];
-  encryptedFields: string[];
 
   constructor(def: SchemaDef) {
     this.name = def.name;
     this.fields = def.fields;
     this.fieldNames = Object.keys(def.fields);
-    this.encryptedFields = this.fieldNames.filter((n) => def.fields[n].encrypted);
     const pks = this.fieldNames.filter((n) => def.fields[n].primaryKey);
     if (pks.length > 1) {
       throw new ValidationError(`A schema can have at most one primaryKey (got ${pks.join(", ")}).`);
@@ -123,6 +121,10 @@ export class Schema<
     this.uniqueFields = this.fieldNames.filter(
       (n) => def.fields[n].unique || def.fields[n].primaryKey,
     );
+  }
+
+  get encryptedFields(): string[] {
+    return this.fieldNames.filter((n) => this.fields[n].encrypted);
   }
 }
 

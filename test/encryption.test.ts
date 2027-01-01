@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { getCrypto } from "../src/crypto.ts";
 import { importFernet } from "../src/fernet.ts";
 import {
-  connect, createCache, defineSchema, DuplicateKeyError, EncryptionError, FieldType, ValidationError,
+  ConflictError, connect, createCache, defineSchema, DuplicateKeyError, EncryptionError, FieldType, ValidationError,
 } from "../src/index.ts";
 import type { Row } from "../src/index.ts";
 import { appendCalls, cellBatches, gvizPayload, hasCellWrite, makeSchema, SID, withFetch, withSheets } from "./helpers.ts";
@@ -240,5 +241,42 @@ test("matching an encrypted non-unique key keeps single and bulk upsert semantic
     assert.equal(await manager.upsert(patch, { key: "name" }), "updated");
     assert.deepEqual(await manager.bulkUpsert([patch], { key: "name" }), { inserted: 0, updated: 2 });
     assert.deepEqual(cellBatches(calls).map((batch) => batch.body.data.length), [2, 4]);
+  });
+});
+
+test("a logged ConflictError does not print decrypted values", async () => {
+  await withSheets({ grid: [headers, await cells("Secret name", 1)] }, async () => {
+    const error: any = await db().delete({ id: 1 }, { expect: { plan: "pro" } }).catch((e) => e);
+    assert.equal(error.conflicts[0].name, "Secret name");
+    assert.doesNotMatch(JSON.stringify(error) + inspect(error), /Secret name/);
+  });
+});
+
+test("expect tells JSON types apart", async () => {
+  const notes = makeSchema({ id: { type: "integer" }, data: { type: "json", encrypted: true } });
+  const cipher = await importFernet(encryptionKey);
+  for (const [before, after] of [["1", 1], [[true], [1]], [{ a: 1 }, null]]) {
+    const grid = [["id", "data"], [1, await cipher.encrypt(JSON.stringify(JSON.stringify(before)))]];
+    await withSheets({ grid }, async () => {
+      const manager = connection.sheet(notes, { encryptionKey });
+      assert.equal(await manager.update({ id: 1 }, { id: 2 }, { expect: { data: before } }), 1);
+      await assert.rejects(manager.delete({ id: 1 }, { expect: { data: after } }), ConflictError);
+    });
+  }
+});
+
+test("a field marked encrypted after the schema was built is still encrypted", async () => {
+  const late = makeSchema({ id: { type: "integer" }, note: { type: "string" } });
+  late.fields.note.encrypted = true;
+  await withSheets({ grid: [["id", "note"]] }, async (calls) => {
+    await connection.sheet(late, { encryptionKey }).insert({ id: 1, note: "private" });
+    assert.match(appendCalls(calls)[0].body.values[0][1], /^gAAAA/);
+  });
+});
+
+test("charts refuse encrypted fields before any request", async () => {
+  await withSheets({}, async (calls) => {
+    await assert.rejects(db().chart({ x: "plan", y: "id" }), { name: "ValidationError", message: /encrypted field 'id'/ });
+    assert.equal(calls.length, 0);
   });
 });
